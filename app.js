@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209d";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209e";
 
 const $ = (s) => document.querySelector(s);
 const STORE = "kevfm-build-v1";
@@ -404,28 +404,43 @@ function renderPanel(step, keepScroll) {
 function openSheet(id) { $(id).hidden = false; }
 document.querySelectorAll(".sheet").forEach((s) => s.addEventListener("click", (e) => { if (e.target === s || e.target.closest("[data-close]")) s.hidden = true; }));
 
+let confirmReset = false;
 function renderStepList() {
   const done = new Set(radio().done);
-  let html = "", sec = "";
+  let html = `<div class="steps-top"><span class="steps-count"><b>${done.size}</b> of ${STEPS.length - 1} done · ${escapeHtml(radio().name)}</span>
+    ${confirmReset ? `<span class="confirm">Clear all ticks for ${escapeHtml(radio().name)}? <button class="btn danger" data-reset="yes">Yes, start over</button><button class="btn" data-reset="no">Keep them</button></span>`
+      : `<button class="btn" data-reset="ask">↺ Start over</button>`}</div>
+    <div class="hint">Next ticks a step off. Tap a tick box to tick or untick it yourself.</div>`, sec = "";
   STEPS.forEach((s, i) => {
     if (s.sec !== sec) { sec = s.sec; html += `<div class="list-sec">${sec}</div>`; }
-    html += `<button class="step-row ${i === idx ? "on" : ""} ${done.has(i) ? "done" : ""}" data-i="${i}"><span class="num">${done.has(i) ? "✓" : i === 0 ? "★" : i}</span>${s.title}</button>`;
+    html += `<button class="step-row ${i === idx ? "on" : ""} ${done.has(i) ? "done" : ""}" data-i="${i}"><span class="num" ${i ? `data-tick="${i}"` : ""}>${done.has(i) ? "✓" : i === 0 ? "★" : i}</span>${s.title}</button>`;
   });
   $("#step-list").innerHTML = html;
 }
-$("#step-list").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) { $("#sheet-steps").hidden = true; showStep(+b.dataset.i); } });
-$("#btn-steps").onclick = () => { renderStepList(); openSheet("#sheet-steps"); };
+$("#step-list").addEventListener("click", (e) => {
+  const r = radio(), tk = e.target.closest("[data-tick]"), rs = e.target.closest("[data-reset]");
+  if (rs) {
+    const v = rs.dataset.reset;
+    if (v === "ask") confirmReset = true;
+    else if (v === "no") confirmReset = false;
+    else { r.done = []; r.step = 0; confirmReset = false; save(); showStep(0, true); toast(`${r.name}: starting fresh`); }
+    renderStepList(); return;
+  }
+  if (tk) {
+    const i = +tk.dataset.tick, k = r.done.indexOf(i);
+    k >= 0 ? r.done.splice(k, 1) : r.done.push(i);
+    save(); renderStepList(); renderPanel(STEPS[idx], true); return;
+  }
+  const b = e.target.closest("[data-i]"); if (b) { $("#sheet-steps").hidden = true; showStep(+b.dataset.i); }
+});
+$("#btn-steps").onclick = () => { confirmReset = false; renderStepList(); openSheet("#sheet-steps"); };
 
 let openPal = null, confirmDel = false, renaming = false;
 function renderColours() {
   const r = radio();
   const chip = (c, sel, attr) => `<button class="pc ${sel ? "sel" : ""}" style="background:${c[1]}" title="${c[0]}" ${attr}="${c[0]}"></button>`;
   const custom = (cur, attr) => `<label class="pc custom ${cur.startsWith("#") ? "sel" : ""}" title="any colour"><input type="color" value="${cur.startsWith("#") ? cur : "#888888"}" ${attr}></label>`;
-  let h = `<div class="radios">${db.radios.map((x, i) => `<button class="radio-chip ${i === db.current ? "on" : ""}" data-radio="${i}"><span class="swatch" style="background:${colourHex(x.body)};border-color:#18223a33"></span>${escapeHtml(x.name)}</button>`).join("")}
-    <button class="radio-chip add" data-act="new">+ New radio</button></div>`;
-  if (renaming) h += `<div class="row-tools"><input class="namebox" id="namebox" value="${escapeHtml(r.name)}"><button class="btn primary" data-act="rename-ok">Save name</button></div>`;
-  else h += `<div class="row-tools"><button class="btn" data-act="rename">Rename</button><button class="btn" data-act="copy">Duplicate</button><button class="btn" data-act="share">Copy link to this radio</button>${db.radios.length > 1 ? `<button class="btn danger" data-act="del">Delete</button>` : ""}</div>`;
-  if (confirmDel) h += `<div class="confirm">Delete “${escapeHtml(r.name)}” and its progress? <button class="btn danger" data-act="del-ok">Yes, delete</button><button class="btn" data-act="del-no">Keep it</button></div>`;
+  let h = `<div class="for-radio"><span class="swatch" style="background:${colourHex(r.body)}"></span>Colours for <b>${escapeHtml(r.name)}</b><button class="btn" data-act="radios">Switch or add a radio</button></div>`;
 
   const row = (key, what, sub, cur, list, attr) => {
     const open = openPal === key;
@@ -443,9 +458,28 @@ function renderColours() {
   }
   $("#colour-ui").innerHTML = h;
 }
+function renderRadios() {
+  const r = radio(), n = STEPS.length - 1;
+  let h = `<div class="hint">Each radio keeps its own colours and its own ticks.</div><div class="rcards">`;
+  db.radios.forEach((x, i) => {
+    const on = i === db.current;
+    h += `<div class="rcard ${on ? "on" : ""}">
+      <button class="rpick" data-radio="${i}"><span class="swatch big" style="background:${colourHex(x.body)}"></span>
+        <span><b>${escapeHtml(x.name)}</b><small>${x.done.length} of ${n} steps done${on ? " · building now" : ""}</small></span>${on ? `<span class="badge-on">✓</span>` : ""}</button>`;
+    if (on) {
+      if (renaming) h += `<div class="row-tools"><input class="namebox" id="namebox" value="${escapeHtml(x.name)}"><button class="btn primary" data-act="rename-ok">Save name</button></div>`;
+      else h += `<div class="row-tools"><button class="btn" data-act="rename">✏️ Rename</button><button class="btn" data-act="copy">⧉ Duplicate</button><button class="btn" data-act="share">🔗 Copy link</button><button class="btn" data-act="colours">🎨 Colours</button>${db.radios.length > 1 ? `<button class="btn danger" data-act="del">Delete</button>` : ""}</div>`;
+      if (confirmDel) h += `<div class="confirm">Delete “${escapeHtml(x.name)}” and its progress? <button class="btn danger" data-act="del-ok">Yes, delete</button><button class="btn" data-act="del-no">Keep it</button></div>`;
+    }
+    h += `</div>`;
+  });
+  h += `<button class="radio-chip add bigadd" data-act="new">+ New radio</button></div>`;
+  $("#radio-ui").innerHTML = h;
+  if (renaming) { const nb = $("#namebox"); nb.focus(); nb.select(); }
+}
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
-$("#colour-ui").addEventListener("click", (e) => {
+function radiosClick(e) {
   const t = e.target.closest("button"); if (!t) return;
   const r = radio();
   if (t.dataset.radio) { db.current = +t.dataset.radio; confirmDel = renaming = false; save(); applyColours(); showStep(radio().step || 0, true); }
@@ -460,13 +494,17 @@ $("#colour-ui").addEventListener("click", (e) => {
   else if (t.dataset.act === "del") confirmDel = true;
   else if (t.dataset.act === "del-no") confirmDel = false;
   else if (t.dataset.act === "del-ok") { db.radios.splice(db.current, 1); db.current = 0; confirmDel = false; showStep(radio().step || 0, true); }
+  else if (t.dataset.act === "radios") { $("#sheet-colours").hidden = true; openRadios(); return; }
+  else if (t.dataset.act === "colours") { $("#sheet-radios").hidden = true; openColours(); return; }
   else if (t.dataset.act === "share") {
     const url = location.origin + location.pathname + "#radio=" + shareCode(r);
     navigator.clipboard.writeText(url).then(() => toast("Link copied: open it on another device to get this radio's colours"), () => prompt("Copy this link", url));
   }
   if (t.dataset.body || t.dataset.accent || t.dataset.wire) openPal = null;
-  save(); applyColours(); renderColours(); renderPanel(STEPS[idx]);
-});
+  save(); applyColours(); renderColours(); renderRadios(); renderPanel(STEPS[idx]);
+}
+$("#colour-ui").addEventListener("click", radiosClick);
+$("#radio-ui").addEventListener("click", radiosClick);
 $("#colour-ui").addEventListener("input", (e) => {
   const t = e.target; if (t.type !== "color") return;
   const r = radio();
@@ -476,10 +514,11 @@ $("#colour-ui").addEventListener("input", (e) => {
   save(); applyColours(); renderPanel(STEPS[idx]);
   t.closest(".crow").querySelector(".cur").style.background = t.value;
 });
-$("#colour-ui").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "namebox") $("[data-act=rename-ok]").click(); });
+$("#radio-ui").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "namebox") $("[data-act=rename-ok]").click(); });
 const openColours = () => { openPal = null; confirmDel = renaming = false; renderColours(); openSheet("#sheet-colours"); };
 $("#btn-colours").onclick = openColours;
-$("#btn-radio").onclick = openColours;
+const openRadios = () => { confirmDel = renaming = false; renderRadios(); openSheet("#sheet-radios"); };
+$("#btn-radio").onclick = openRadios;
 
 /* ---------------- nav ---------------- */
 function next() {
