@@ -73,7 +73,7 @@ function makeMaterial(n) {
   if (n.kind === "screw") return new THREE.MeshStandardMaterial({ color: n.color, metalness: 0.85, roughness: 0.32 });
   if (n.kind === "insert") return new THREE.MeshStandardMaterial({ color: n.color, metalness: 0.9, roughness: 0.28 });
   if (n.kind === "clear") return new THREE.MeshStandardMaterial({ color: "#eef5ff", roughness: 0.15, transparent: true, opacity: 0.55, depthWrite: false });
-  if (n.kind === "wire") return new THREE.MeshStandardMaterial({ color: "#999", roughness: 0.45 });
+  if (n.kind === "wire") return new THREE.MeshStandardMaterial({ color: "#999", roughness: 0.6, toneMapped: false });
   return new THREE.MeshStandardMaterial({ color: n.color.startsWith("#") ? n.color : "#888", roughness: n.color === "body" || n.color === "accent" ? 0.62 : 0.5, metalness: 0.02 });
 }
 
@@ -102,7 +102,7 @@ function applyColours() {
   for (const n of Object.values(nodes)) {
     if (n.colorKey === "body") n.mat.color.set(colourHex(r.body));
     else if (n.colorKey === "accent") n.mat.color.set(colourHex(r.accent));
-    else if (n.kind === "wire") n.mat.color.set(colourHex(r.wires[n.wire]));
+    else if (n.kind === "wire") { const c = new THREE.Color(colourHex(r.wires[n.wire])); n.mat.color.copy(c).multiplyScalar(0.62); n.baseEm = c.multiplyScalar(0.42); n.mat.emissive.copy(n.baseEm); }
   }
   $("#radio-name").textContent = r.name;
   $("#radio-swatch").style.background = colourHex(r.body);
@@ -188,6 +188,7 @@ function playIn(step) {
 }
 
 function showStep(i, instant) {
+  closePicker();
   idx = Math.max(0, Math.min(STEPS.length - 1, i));
   const step = STEPS[idx];
   radio().step = idx; save();
@@ -197,7 +198,7 @@ function showStep(i, instant) {
   for (const [id, n] of Object.entries(nodes)) {
     n.obj.visible = show.has(id) || (n.kind === "plug" && show.has("wire_" + n.wire));
     n.obj.position.copy(n.home);
-    n.mat.emissive && n.mat.emissive.set(0x000000);
+    n.mat.emissive && (n.baseEm ? n.mat.emissive.copy(n.baseEm) : n.mat.emissive.set(0x000000));
     const g = ghost.has(id);
     n.mat.transparent = g || n.kind === "clear";
     n.mat.opacity = g ? 0.16 : n.baseOpacity;
@@ -256,7 +257,7 @@ function wireCards(ids) {
   return `<div class="wires">${ids.map((wid) => {
     const id = wid.replace("wire_", ""), w = WIRES[id], c = r.wires[id];
     const cut = meta ? (meta.wires.find((x) => x.id === id) || {}).cut : null;
-    return `<div class="wire"><div class="stripe" style="background:${colourHex(c)}"></div>
+    return `<div class="wire" data-pick="${id}"><button class="stripe" style="background:${colourHex(c)}" aria-label="change colour"><span>🎨</span></button>
       <div><div class="ends">${endText(w.a)}<span class="arrow">→</span>${endText(w.b)}</div>
       <div class="meta"><span class="cname">${colourName(c)}</span>${cut ? ` · cut ${cut} mm` : ""}</div></div></div>`;
   }).join("")}</div>`;
@@ -325,7 +326,7 @@ function encBoard(ids) {
   return `<div class="board-title">Encoder pins (names as printed on the board)</div>` + s + `</svg>`;
 }
 
-function renderPanel(step) {
+function renderPanel(step, keepScroll) {
   const r = radio();
   $("#badge-num").textContent = idx === 0 ? "★" : idx;
   $("#sec").textContent = step.sec;
@@ -334,13 +335,13 @@ function renderPanel(step) {
   $("#need").innerHTML = (step.need || []).map(([k, n, l]) => `<div class="part">${icon(k)}<span class="n">${n}×</span><span class="l">${l}</span></div>`).join("");
   let html = step.body || "";
   const ids = (step.wires || []).map((x) => (x.startsWith("wire_") ? x : "wire_" + x));
-  html = html.replace("{{wires}}", ids.length ? wireCards(ids) : "").replace("{{boards}}", espBoard(ids) + ampBoard(ids) + encBoard(ids));
+  html = html.replace("{{wires}}", ids.length ? `<div class="hint">🎨 Tap a colour stripe, or a wire in the picture, to change its colour.</div>` + wireCards(ids) : "").replace("{{boards}}", espBoard(ids) + ampBoard(ids) + encBoard(ids));
   if (step.checks) {
     html += `<ul class="checks">${step.checks.map((c, i) => `<li><input type="checkbox" id="ck${i}"><label for="ck${i}">${c}</label></li>`).join("")}</ul>`;
   }
   if (step.video) html += `<a class="video" href="${step.video.url}" target="_blank" rel="noopener"><span class="play">▶</span>${step.video.title}<span class="len">${step.video.len}</span></a>`;
   $("#body").innerHTML = html;
-  $("#panel").scrollTop = 0;
+  if (!keepScroll) $("#panel").scrollTop = 0;
   $("#btn-prev").disabled = idx === 0;
   $("#btn-next").textContent = idx === STEPS.length - 1 ? "✓" : "›";
   const done = new Set(r.done);
@@ -446,6 +447,71 @@ addEventListener("keydown", (e) => {
 });
 controls.addEventListener("start", () => { camAnim = null; if (spin) controls.autoRotate = false; });
 
+/* ---------------- wire colour picker (tap a wire in 3D or a wire card) ---------------- */
+let pickedId = null;
+const picker = document.createElement("div");
+picker.className = "picker"; picker.hidden = true;
+document.body.appendChild(picker);
+
+function openPicker(id, x, y) {
+  const r = radio(), w = WIRES[id], cur = r.wires[id];
+  pickedId = id;
+  picker.innerHTML = `<div class="pk-head"><span class="pk-cur" style="background:${colourHex(cur)}"></span>
+      <div><div class="pk-title">${endText(w.a)} → ${endText(w.b)}</div><div class="pk-sub">${w.group} · ${colourName(cur)}</div></div>
+      <button class="icon-btn pk-x" data-pkclose>✕</button></div>
+    <div class="palette">${PALETTE.map((c) => `<button class="pc ${cur === c[0] ? "sel" : ""}" style="background:${c[1]}" title="${c[0]}" data-pk="${c[0]}"></button>`).join("")}
+      <label class="pc custom ${cur.startsWith("#") ? "sel" : ""}" title="any colour"><input type="color" value="${cur.startsWith("#") ? cur : "#888888"}" data-pkcustom></label></div>`;
+  picker.hidden = false;
+  const W = Math.min(340, innerWidth - 24), H = picker.offsetHeight;
+  picker.style.width = W + "px";
+  picker.style.left = Math.max(12, Math.min(innerWidth - W - 12, x - W / 2)) + "px";
+  picker.style.top = (y + 18 + H > innerHeight - 12 ? Math.max(12, y - H - 18) : y + 18) + "px";
+}
+function closePicker() { picker.hidden = true; if (pickedId && nodes["wire_" + pickedId]) { const n = nodes["wire_" + pickedId]; n.mat.emissive.copy(n.baseEm); } pickedId = null; }
+function setWire(id, c) {
+  radio().wires[id] = c; save(); applyColours(); renderPanel(STEPS[idx], true);
+}
+picker.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pk]");
+  if (b) { setWire(pickedId, b.dataset.pk); toast(`${colourName(b.dataset.pk)} saved for this radio`); closePicker(); }
+  else if (e.target.closest("[data-pkclose]")) closePicker();
+});
+picker.addEventListener("change", (e) => { if (e.target.matches("[data-pkcustom]")) { setWire(pickedId, e.target.value); closePicker(); } });
+addEventListener("pointerdown", (e) => { if (!picker.hidden && !picker.contains(e.target) && !e.target.closest("[data-pick]") && e.target !== canvas) closePicker(); });
+
+$("#body").addEventListener("click", (e) => {
+  const card = e.target.closest("[data-pick]"); if (!card) return;
+  const rc = card.querySelector(".stripe").getBoundingClientRect();
+  openPicker(card.dataset.pick, rc.left + rc.width / 2 + 150, rc.top + rc.height / 2);
+});
+
+// tap in 3D: nearest visible wire (or its plugs) in screen space, so thin wires are easy to hit
+let downAt = null;
+canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+canvas.addEventListener("pointerup", (e) => {
+  if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 8 || performance.now() - downAt.t > 450) return;
+  const rect = canvas.getBoundingClientRect(), px = e.clientX - rect.left, py = e.clientY - rect.top;
+  const targets = [];
+  for (const n of Object.values(nodes)) {
+    if ((n.kind !== "wire" && n.kind !== "plug") || !n.obj.visible) continue;
+    n.obj.traverse((o) => { if (o.isMesh && o.material !== outlineMat && o.material !== outlineXray) { o.userData.wire = n.wire; targets.push(o); } });
+  }
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  let best = null;
+  // fat tap: try the exact point, then rings out to ~26 px, nearest ring first
+  outer: for (const r of [0, 6, 12, 18, 26]) {
+    const steps = r === 0 ? 1 : 12;
+    for (let k = 0; k < steps; k++) {
+      const a = (k / steps) * Math.PI * 2, x = px + r * Math.cos(a), y = py + r * Math.sin(a);
+      ndc.set((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1);
+      ray.setFromCamera(ndc, camera);
+      const hit = ray.intersectObjects(targets, false)[0];
+      if (hit) { best = hit.object.userData.wire; break outer; }
+    }
+  }
+  if (best) openPicker(best, e.clientX, e.clientY); else closePicker();
+});
+
 let toastT;
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2800); }
 
@@ -477,7 +543,7 @@ function tick(now) {
   if (outlineMat.userData.shader) outlineMat.userData.shader.uniforms.grow.value = 0.45 + 0.55 * pulse;
   outlineXray.opacity = 0.12 + 0.22 * pulse;
   if (outlineXray.userData.shader) outlineXray.userData.shader.uniforms.grow.value = 0.8 + 0.7 * pulse;
-  for (const id of newIds) { const n = nodes[id]; if (n && n.kind === "wire" && n.mat.emissive) n.mat.emissive.copy(NEW_GLOW).multiplyScalar(0.12 + 0.18 * pulse); }
+  if (pickedId && nodes["wire_" + pickedId]) { const n = nodes["wire_" + pickedId]; n.mat.emissive.setScalar(0.2 + 0.3 * pulse).add(n.baseEm); }
   controls.update();
   renderer.render(scene, camera);
 }

@@ -71,7 +71,16 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-c
 /* wire cards */
 .wires { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 14px; }
 .wire { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; align-items: center; background: #f3f6fb; border-radius: 14px; padding: 10px 12px 10px 10px; }
-.wire .stripe { width: 22px; height: 100%; min-height: 46px; border-radius: 8px; border: 2px solid rgba(0,0,0,.25); }
+.wire { grid-template-columns: 44px minmax(0, 1fr); }
+.wire .stripe { width: 44px; height: 100%; min-height: 50px; border-radius: 10px; border: 2px solid rgba(0,0,0,.25); padding: 0; display: grid; place-items: end center; }
+.wire .stripe span { font-size: 13px; background: rgba(255,255,255,.85); border-radius: 6px; padding: 0 3px; margin-bottom: 3px; }
+.hint { font-size: 14px; font-weight: 800; color: var(--soft); margin: 2px 0 6px; }
+.picker { position: fixed; z-index: 15; background: #fff; border-radius: 18px; padding: 12px 14px 14px; box-shadow: 0 14px 44px rgba(16,24,42,.35); border: 1px solid var(--line); }
+.pk-head { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; gap: 10px; align-items: center; margin-bottom: 6px; }
+.pk-cur { width: 40px; height: 40px; border-radius: 10px; border: 2px solid rgba(0,0,0,.25); }
+.pk-title { font-weight: 900; font-size: 16px; line-height: 1.15; }
+.pk-sub { font-size: 13px; font-weight: 800; color: var(--soft); text-transform: capitalize; }
+.pk-x { font-size: 18px; width: 40px; height: 40px; }
 .wire .ends { font-weight: 900; font-size: 18px; line-height: 1.2; }
 .wire .ends .arrow { color: var(--soft); margin: 0 4px; }
 .wire .meta { font-size: 13px; color: var(--soft); font-weight: 800; margin-top: 2px; }
