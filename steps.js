@@ -239,7 +239,7 @@ export const STEPS = [
   },
   {
     sec: "Wiring", title: "LED wires",
-    show: [...BASE_DONE, ...TOP_DONE, ...AMP_W, ...SPK_W, ...ENC_W, ...BTN_W, ...LED_W], new: LED_W, ghost: ghostTop(), view: { dir: [0.35, 1.5, 1.0] }, focus: ["case_base"], wires: LED_W,
+    show: [...BASE_DONE, ...TOP_DONE, ...AMP_W, ...SPK_W, ...ENC_W, ...BTN_W, ...LED_W], new: LED_W, ghost: ghostTop(), view: { dir: [0.55, 1.5, 1.1] }, focus: ["led", "esp32", "wire_led_pos", "wire_led_neg"], wires: LED_W,
     body: `<p>Under the speaker to the LED at the front.</p>{{wires}}{{boards}}
       <div class="tip">Once everything works, a dab of hot glue where each row of plugs meets its pins stops them working loose.</div>`,
   },

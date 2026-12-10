@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209c";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209d";
 
 const $ = (s) => document.querySelector(s);
 const STORE = "kevfm-build-v1";
@@ -94,6 +94,7 @@ async function loadModel() {
     });
     nodes[n.id] = { id: n.id, obj, mat, home: obj.position.clone(), kind: n.kind, colorKey: n.color, wire: n.wire, baseOpacity: mat.opacity };
   }
+  addRims();
   applyColours();
 }
 
@@ -102,7 +103,7 @@ function applyColours() {
   for (const n of Object.values(nodes)) {
     if (n.colorKey === "body") n.mat.color.set(colourHex(r.body));
     else if (n.colorKey === "accent") n.mat.color.set(colourHex(r.accent));
-    else if (n.kind === "wire") { const c = new THREE.Color(colourHex(r.wires[n.wire])); n.mat.color.copy(c).multiplyScalar(0.62); n.baseEm = c.multiplyScalar(0.42); n.mat.emissive.copy(n.baseEm); }
+    else if (n.kind === "wire") { const c = new THREE.Color(colourHex(r.wires[n.wire])); n.mat.color.copy(c).multiplyScalar(0.62); if (n.rim) { const hsl = {}; c.getHSL(hsl); n.rim.color.set(hsl.l < 0.3 ? 0xe8ecf2 : hsl.l > 0.75 ? 0x3a4252 : 0x10141c); } n.baseEm = c.multiplyScalar(0.42); n.mat.emissive.copy(n.baseEm); }
   }
   $("#radio-name").textContent = r.name;
   $("#radio-swatch").style.background = colourHex(r.body);
@@ -121,10 +122,24 @@ outlineXray.onBeforeCompile = (sh) => { sh.uniforms.grow = { value: 1.2 }; outli
   sh.vertexShader = "uniform float grow;\n" + sh.vertexShader.replace("#include <begin_vertex>", "vec3 transformed = position + normal * grow;"); };
 const XRAY = new Set(["grille", "cap_power", "cap_sleep", "knob", "amp_washers", "spk_washers", "led", "mx_sleep", "mx_power", "bumpons"]);
 let outlines = [];
+// thin contrasting rim on every wire: light on dark wires, dark on light ones (black over the ESP32, white over a white case)
+function makeRim() {
+  const m = new THREE.MeshBasicMaterial({ color: 0xe8ecf2, side: THREE.BackSide });
+  m.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace("#include <begin_vertex>", "vec3 transformed = position + normal * 0.3;"); };
+  return m;
+}
+function addRims() {
+  for (const n of Object.values(nodes)) {
+    if (n.kind !== "wire") continue;
+    n.rim = makeRim();
+    const ms = []; n.obj.traverse((o) => { if (o.isMesh) ms.push(o); });
+    for (const o of ms) { const r = new THREE.Mesh(o.geometry, n.rim); r.userData.rim = true; o.add(r); }
+  }
+}
 function clearOutlines() { for (const o of outlines) o.parent && o.parent.remove(o); outlines = []; }
 function addOutline(n) {
   const meshes = [];
-  n.obj.traverse((o) => { if (o.isMesh && o.material !== outlineMat && o.material !== outlineXray) meshes.push(o); });
+  n.obj.traverse((o) => { if (o.isMesh && !o.userData.rim && o.material !== outlineMat && o.material !== outlineXray) meshes.push(o); });
   const small = n.kind === "insert" || n.kind === "screw" || XRAY.has(n.id);
   for (const o of meshes) {
     const m = new THREE.Mesh(o.geometry, outlineMat);
