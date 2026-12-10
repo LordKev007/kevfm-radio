@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209e";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209f";
 
 const $ = (s) => document.querySelector(s);
 const STORE = "kevfm-build-v1";
@@ -14,7 +14,7 @@ const colourName = (c) => (c && c.startsWith("#") ? "custom" : c);
 function newRadio(name) {
   const wires = {};
   for (const [id, w] of Object.entries(WIRES)) wires[id] = w.def;
-  return { id: Math.random().toString(36).slice(2, 9), name, body: "blue", accent: "blue", wires, done: [], step: 0 };
+  return { id: Math.random().toString(36).slice(2, 9), name, body: "blue", accent: "blue", wires, done: [], step: 0, updated: 0 };
 }
 function load() {
   try {
@@ -24,7 +24,16 @@ function load() {
   return { radios: [newRadio("Radio 1")], current: 0 };
 }
 let db = load();
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(db)); } catch (e) { /* private mode */ } };
+// a radio's "updated" time moves only when its name, colours or ticks change (not just by looking at steps)
+const sigOf = (r) => JSON.stringify([r.name, r.body, r.accent, r.wires, [...r.done].sort((a, b) => a - b)]);
+db.deleted = db.deleted || {};
+for (const r of db.radios) if (r._sig === undefined) r._sig = sigOf(r);
+const save = () => {
+  let changed = false;
+  for (const r of db.radios) { const g = sigOf(r); if (g !== r._sig) { r._sig = g; r.updated = Date.now(); changed = true; } }
+  try { localStorage.setItem(STORE, JSON.stringify(db)); } catch (e) { /* private mode */ }
+  if (changed) Sync.soon();
+};
 const radio = () => db.radios[db.current];
 
 // share link: #radio=<base64 json>
@@ -47,6 +56,67 @@ function importFromHash() {
   } catch (e) { toast("That radio link didn't work"); }
   history.replaceState(null, "", location.pathname + location.search);
 }
+
+/* ---------------- sync between devices (Cloudflare Worker + KV) ---------------- */
+const SYNC_URL = location.hostname === "localhost" ? "http://localhost:8787" : "https://kevfm-build-sync.battlesim.workers.dev";
+const SYNC_KEY = "kevfm-sync-v1";
+const Sync = {
+  code: null, last: 0, busy: false, err: "", timer: null,
+  init() { try { this.code = localStorage.getItem(SYNC_KEY); } catch (e) {} },
+  setCode(c) { this.code = c; try { c ? localStorage.setItem(SYNC_KEY, c) : localStorage.removeItem(SYNC_KEY); } catch (e) {} },
+  newCode() {
+    const a = "abcdefghjkmnpqrstuvwxyz23456789", rnd = crypto.getRandomValues(new Uint8Array(12));
+    const ch = [...rnd].map((b) => a[b % a.length]).join("");
+    return `radio-${ch.slice(0, 4)}-${ch.slice(4, 8)}-${ch.slice(8)}`;
+  },
+  clean: (c) => c.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+  soon() { if (!this.code) return; clearTimeout(this.timer); this.timer = setTimeout(() => this.now(), 1500); },
+  async now(first) {
+    if (!this.code || this.busy) return;
+    this.busy = true; this.err = "";
+    try {
+      const res = await fetch(`${SYNC_URL}/sync/${this.code}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("server " + res.status);
+      const remote = await res.json();
+      const changedHere = merge(remote, first);
+      const mine = { radios: db.radios.map(({ _sig, ...r }) => r), deleted: db.deleted };
+      const theirs = { radios: remote.radios || [], deleted: remote.deleted || {} };
+      if (JSON.stringify(mine) !== JSON.stringify(theirs)) {
+        const put = await fetch(`${SYNC_URL}/sync/${this.code}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mine) });
+        if (!put.ok) throw new Error("server " + put.status);
+      }
+      this.last = Date.now();
+      if (changedHere && Object.keys(nodes).length) { applyColours(); showStep(first ? radio().step || 0 : idx, true); }
+    } catch (e) { this.err = "Couldn't reach the sync server"; console.warn(e); }
+    this.busy = false;
+    if (!$("#sheet-radios").hidden) renderRadios();
+  },
+};
+// newest copy of each radio wins; deletions win over anything older; untouched starter radios give way to synced ones
+function merge(remote, first) {
+  const before = JSON.stringify(db.radios.map((r) => r._sig));
+  const curId = radio() && radio().id;
+  const del = { ...(remote.deleted || {}) };
+  for (const [k, v] of Object.entries(db.deleted)) del[k] = Math.max(v, del[k] || 0);
+  const byId = new Map();
+  let local = db.radios;
+  if ((remote.radios || []).length) local = local.filter((r) => r.updated > 0);   // fresh device: drop the blank "Radio 1"
+  for (const r of [...local, ...(remote.radios || [])]) {
+    const have = byId.get(r.id);
+    if (!have || (r.updated || 0) > (have.updated || 0)) byId.set(r.id, r);
+  }
+  let radios = [...byId.values()].filter((r) => !(del[r.id] >= (r.updated || 0)));
+  if (!radios.length) radios = [newRadio("Radio 1")];
+  for (const r of radios) r._sig = sigOf(r);
+  db.radios = radios; db.deleted = del;
+  const ci = radios.findIndex((r) => r.id === curId);
+  db.current = ci >= 0 ? ci : 0;
+  try { localStorage.setItem(STORE, JSON.stringify(db)); } catch (e) {}
+  return first || JSON.stringify(radios.map((r) => r._sig)) !== before;
+}
+Sync.init();
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") Sync.now(); });
+setInterval(() => { if (document.visibilityState === "visible") Sync.now(); }, 30000);
 
 /* ---------------- three.js scene ---------------- */
 const canvas = $("#three");
@@ -474,7 +544,22 @@ function renderRadios() {
     h += `</div>`;
   });
   h += `<button class="radio-chip add bigadd" data-act="new">+ New radio</button></div>`;
+  h += `<div class="cgroup">Sync between devices</div><div class="syncbox">`;
+  if (Sync.code) {
+    const ago = Sync.last ? Math.max(0, Math.round((Date.now() - Sync.last) / 60000)) : null;
+    h += `<div class="sync-on">☁️ Syncing with code</div><div class="code">${escapeHtml(Sync.code)}</div>
+      <div class="sync-st ${Sync.err ? "bad" : ""}">${Sync.err || (Sync.busy ? "Syncing…" : ago === null ? "Not synced yet" : ago < 1 ? "Up to date" : `Last synced ${ago} min ago`)}</div>
+      <div class="row-tools"><button class="btn" data-sync="copy">Copy code</button><button class="btn" data-sync="now">Sync now</button><button class="btn" data-sync="off">Stop syncing here</button></div>
+      <div class="hint">On your other device: open this site, tap the radio button, then “I have a code” and type the code above.</div>`;
+  } else if (Sync.joining) {
+    h += `<div class="row-tools"><input class="namebox" id="codebox" placeholder="radio-xxxx-xxxx-xxxx" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="btn primary" data-sync="join-ok">Use this code</button><button class="btn" data-sync="cancel">Cancel</button></div>`;
+  } else {
+    h += `<div class="hint">Right now your radios live only in this browser. Turn on sync to have the same radios, colours and ticks on your PC and iPad.</div>
+      <div class="row-tools"><button class="btn primary" data-sync="start">☁️ Start syncing (new code)</button><button class="btn" data-sync="join">I have a code</button></div>`;
+  }
+  h += `</div>`;
   $("#radio-ui").innerHTML = h;
+  if (Sync.joining && !Sync.code) $("#codebox").focus();
   if (renaming) { const nb = $("#namebox"); nb.focus(); nb.select(); }
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
@@ -493,7 +578,7 @@ function radiosClick(e) {
   else if (t.dataset.act === "rename-ok") { const v = $("#namebox").value.trim(); if (v) r.name = v; renaming = false; }
   else if (t.dataset.act === "del") confirmDel = true;
   else if (t.dataset.act === "del-no") confirmDel = false;
-  else if (t.dataset.act === "del-ok") { db.radios.splice(db.current, 1); db.current = 0; confirmDel = false; showStep(radio().step || 0, true); }
+  else if (t.dataset.act === "del-ok") { db.deleted[radio().id] = Date.now(); Sync.soon(); db.radios.splice(db.current, 1); db.current = 0; confirmDel = false; showStep(radio().step || 0, true); }
   else if (t.dataset.act === "radios") { $("#sheet-colours").hidden = true; openRadios(); return; }
   else if (t.dataset.act === "colours") { $("#sheet-radios").hidden = true; openColours(); return; }
   else if (t.dataset.act === "share") {
@@ -504,7 +589,22 @@ function radiosClick(e) {
   save(); applyColours(); renderColours(); renderRadios(); renderPanel(STEPS[idx]);
 }
 $("#colour-ui").addEventListener("click", radiosClick);
-$("#radio-ui").addEventListener("click", radiosClick);
+$("#radio-ui").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sync]"); if (!b) return radiosClick(e);
+  const v = b.dataset.sync;
+  if (v === "start") { Sync.setCode(Sync.newCode()); Sync.now(); toast("Sync is on: use the code on your other device"); }
+  else if (v === "join") Sync.joining = true;
+  else if (v === "cancel") Sync.joining = false;
+  else if (v === "join-ok") {
+    const c = Sync.clean($("#codebox").value);
+    if (c.length < 12) { toast("That code looks too short"); return; }
+    Sync.joining = false; Sync.setCode(c); Sync.now(true); toast("Getting your radios…");
+  }
+  else if (v === "now") Sync.now();
+  else if (v === "off") { Sync.setCode(null); toast("Sync is off on this device (your radios stay here)"); }
+  else if (v === "copy") navigator.clipboard.writeText(Sync.code).then(() => toast("Code copied"), () => prompt("Your sync code", Sync.code));
+  renderRadios();
+});
 $("#colour-ui").addEventListener("input", (e) => {
   const t = e.target; if (t.type !== "color") return;
   const r = radio();
@@ -514,7 +614,7 @@ $("#colour-ui").addEventListener("input", (e) => {
   save(); applyColours(); renderPanel(STEPS[idx]);
   t.closest(".crow").querySelector(".cur").style.background = t.value;
 });
-$("#radio-ui").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "namebox") $("[data-act=rename-ok]").click(); });
+$("#radio-ui").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "codebox") $("[data-sync=join-ok]").click(); if (e.key === "Enter" && e.target.id === "namebox") $("[data-act=rename-ok]").click(); });
 const openColours = () => { openPal = null; confirmDel = renaming = false; renderColours(); openSheet("#sheet-colours"); };
 $("#btn-colours").onclick = openColours;
 const openRadios = () => { confirmDel = renaming = false; renderRadios(); openSheet("#sheet-radios"); };
@@ -651,6 +751,7 @@ function tick(now) {
     console.error(e);
   }
   showStep(radio().step || 0, true);
+  Sync.now(true);
   window.goStep = (i) => showStep(i);   // handy for testing
   requestAnimationFrame(tick);
 })();

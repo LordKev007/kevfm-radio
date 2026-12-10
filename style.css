@@ -171,3 +171,10 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-c
 .rcard .row-tools { padding: 0 8px 6px; margin: 0; }
 .rcard .confirm { margin: 0 8px 8px; }
 .bigadd { justify-content: center; font-size: 19px; min-height: 60px; width: 100%; }
+
+.syncbox { background: #f4f8ff; border: 2px solid var(--line); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; }
+.sync-on { font-weight: 900; }
+.syncbox .code { font: 900 24px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .04em; background: #fff; border: 2px dashed var(--go); border-radius: 12px; padding: 10px 14px; text-align: center; user-select: all; overflow-wrap: anywhere; }
+.sync-st { font-weight: 800; color: #2fa36b; }
+.sync-st.bad { color: #c0392b; }
+.syncbox .row-tools { margin: 0; }
