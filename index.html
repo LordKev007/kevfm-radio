@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="KevFM Build">
+<meta name="theme-color" content="#1b2a4a">
+<title>KevFM Radio Build</title>
+<link rel="icon" href="img/icon.svg">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="bar">
+  <button class="icon-btn" id="btn-steps" aria-label="All steps">☰</button>
+  <div class="brand"><span class="dot"></span>KevFM Radio Build</div>
+  <div class="spacer"></div>
+  <button class="radio-pick" id="btn-radio"><span class="swatch" id="radio-swatch"></span><span id="radio-name">Radio 1</span></button>
+  <button class="pill" id="btn-colours">🎨 Colours</button>
+</header>
+
+<main class="stage">
+  <section class="viewer" id="viewer">
+    <canvas id="three"></canvas>
+    <div class="step-badge" id="badge"><span id="badge-num">1</span></div>
+    <div class="view-tools">
+      <button class="round" id="btn-replay" title="Play again">↻</button>
+      <button class="round" id="btn-reset" title="Reset view">⌂</button>
+    </div>
+    <div class="loading" id="loading">Loading the radio…</div>
+  </section>
+
+  <section class="panel" id="panel">
+    <div class="sec" id="sec"></div>
+    <h1 id="title"></h1>
+    <div class="need" id="need"></div>
+    <div class="body" id="body"></div>
+  </section>
+</main>
+
+<footer class="nav">
+  <button class="nav-btn prev" id="btn-prev">‹</button>
+  <div class="progress"><div class="track"><div class="fill" id="fill"></div></div><div class="count" id="count"></div></div>
+  <button class="nav-btn next" id="btn-next">›</button>
+</footer>
+
+<div class="sheet" id="sheet-steps" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><h2>Steps</h2><button class="icon-btn close" data-close>✕</button></div>
+    <div id="step-list"></div>
+  </div>
+</div>
+
+<div class="sheet" id="sheet-colours" hidden>
+  <div class="sheet-card wide">
+    <div class="sheet-head"><h2>Radios and colours</h2><button class="icon-btn close" data-close>✕</button></div>
+    <div id="colour-ui"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

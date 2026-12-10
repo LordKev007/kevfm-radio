@@ -1,0 +1,499 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js";
+
+const $ = (s) => document.querySelector(s);
+const STORE = "kevfm-build-v1";
+const NEW_GLOW = new THREE.Color("#ff7a1a");
+
+/* ---------------- radios (profiles) ---------------- */
+const colourHex = (c) => (c && c.startsWith("#") ? c : (PALETTE.find((p) => p[0] === c) || FILAMENTS.find((p) => p[0] === c) || [0, "#999"])[1]);
+const colourName = (c) => (c && c.startsWith("#") ? "custom" : c);
+
+function newRadio(name) {
+  const wires = {};
+  for (const [id, w] of Object.entries(WIRES)) wires[id] = w.def;
+  return { id: Math.random().toString(36).slice(2, 9), name, body: "blue", accent: "blue", wires, done: [], step: 0 };
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE));
+    if (s && s.radios && s.radios.length) return s;
+  } catch (e) { /* first visit or storage blocked */ }
+  return { radios: [newRadio("Radio 1")], current: 0 };
+}
+let db = load();
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(db)); } catch (e) { /* private mode */ } };
+const radio = () => db.radios[db.current];
+
+// share link: #radio=<base64 json>
+function shareCode(r) {
+  const j = JSON.stringify({ n: r.name, b: r.body, a: r.accent, w: r.wires });
+  return btoa(unescape(encodeURIComponent(j))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function importFromHash() {
+  const m = location.hash.match(/radio=([A-Za-z0-9_-]+)/);
+  if (!m) return;
+  try {
+    const j = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")))));
+    const r = newRadio(j.n || "Shared radio");
+    Object.assign(r, { body: j.b || r.body, accent: j.a || r.accent });
+    Object.assign(r.wires, j.w || {});
+    const same = db.radios.findIndex((x) => x.name === r.name && JSON.stringify(x.wires) === JSON.stringify(r.wires));
+    if (same >= 0) db.current = same;
+    else { db.radios.push(r); db.current = db.radios.length - 1; toast(`Added “${r.name}” from the link`); }
+    save();
+  } catch (e) { toast("That radio link didn't work"); }
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+/* ---------------- three.js scene ---------------- */
+const canvas = $("#three");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.rotateSpeed = 0.8;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa7c0, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 1.9); key.position.set(150, 260, 200); scene.add(key);
+const fill = new THREE.DirectionalLight(0xdfe8ff, 0.7); fill.position.set(-220, 80, -120); scene.add(fill);
+const root = new THREE.Group(); scene.add(root);           // flips for upside-down steps
+
+let meta = null;
+const nodes = {};     // id -> { obj, mats, home, kind, colorKey }
+
+function makeMaterial(n) {
+  if (n.kind === "screw") return new THREE.MeshStandardMaterial({ color: n.color, metalness: 0.85, roughness: 0.32 });
+  if (n.kind === "insert") return new THREE.MeshStandardMaterial({ color: n.color, metalness: 0.9, roughness: 0.28 });
+  if (n.kind === "clear") return new THREE.MeshStandardMaterial({ color: "#eef5ff", roughness: 0.15, transparent: true, opacity: 0.55, depthWrite: false });
+  if (n.kind === "wire") return new THREE.MeshStandardMaterial({ color: "#999", roughness: 0.45 });
+  return new THREE.MeshStandardMaterial({ color: n.color.startsWith("#") ? n.color : "#888", roughness: n.color === "body" || n.color === "accent" ? 0.62 : 0.5, metalness: 0.02 });
+}
+
+async function loadModel() {
+  meta = await (await fetch("model/radio.json")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb");
+  root.add(gltf.scene);
+  for (const n of meta.nodes) {
+    const obj = gltf.scene.getObjectByName(n.id);
+    if (!obj) { console.warn("missing node", n.id); continue; }
+    const mat = makeMaterial(n);
+    obj.traverse((o) => {
+      if (o.isMesh) {
+        if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+        o.material = mat;
+        o.renderOrder = n.kind === "clear" ? 2 : 0;
+      }
+    });
+    nodes[n.id] = { id: n.id, obj, mat, home: obj.position.clone(), kind: n.kind, colorKey: n.color, wire: n.wire, baseOpacity: mat.opacity };
+  }
+  applyColours();
+}
+
+function applyColours() {
+  const r = radio();
+  for (const n of Object.values(nodes)) {
+    if (n.colorKey === "body") n.mat.color.set(colourHex(r.body));
+    else if (n.colorKey === "accent") n.mat.color.set(colourHex(r.accent));
+    else if (n.kind === "wire") n.mat.color.set(colourHex(r.wires[n.wire]));
+  }
+  $("#radio-name").textContent = r.name;
+  $("#radio-swatch").style.background = colourHex(r.body);
+}
+
+/* ---------------- new-part outline (inverted hull) ---------------- */
+const outlineMat = new THREE.MeshBasicMaterial({ color: NEW_GLOW, side: THREE.BackSide, transparent: true, opacity: 0.9, depthWrite: false });
+outlineMat.onBeforeCompile = (sh) => {
+  sh.uniforms.grow = { value: 0.9 };
+  outlineMat.userData.shader = sh;
+  sh.vertexShader = "uniform float grow;\n" + sh.vertexShader.replace("#include <begin_vertex>", "vec3 transformed = position + normal * grow;");
+};
+const outlineXray = outlineMat.clone();
+outlineXray.depthTest = false;
+outlineXray.onBeforeCompile = (sh) => { sh.uniforms.grow = { value: 1.2 }; outlineXray.userData.shader = sh;
+  sh.vertexShader = "uniform float grow;\n" + sh.vertexShader.replace("#include <begin_vertex>", "vec3 transformed = position + normal * grow;"); };
+const XRAY = new Set(["grille", "cap_power", "cap_sleep", "knob", "amp_washers", "spk_washers", "led", "mx_sleep", "mx_power", "bumpons"]);
+let outlines = [];
+function clearOutlines() { for (const o of outlines) o.parent && o.parent.remove(o); outlines = []; }
+function addOutline(n) {
+  const meshes = [];
+  n.obj.traverse((o) => { if (o.isMesh && o.material !== outlineMat && o.material !== outlineXray) meshes.push(o); });
+  const small = n.kind === "insert" || n.kind === "screw" || XRAY.has(n.id);
+  for (const o of meshes) {
+    const m = new THREE.Mesh(o.geometry, outlineMat);
+    m.renderOrder = 3; o.add(m); outlines.push(m);
+    if (small) { const x = new THREE.Mesh(o.geometry, outlineXray); x.renderOrder = 4; o.add(x); outlines.push(x); }
+  }
+}
+
+/* ---------------- step state ---------------- */
+let idx = 0, newIds = [], anim = null, camAnim = null, spin = false;
+const ease = (t) => 1 - Math.pow(1 - t, 3);
+
+function worldBox(ids) {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  for (const id of ids) {
+    const n = nodes[id];
+    if (!n) continue;
+    const save = n.obj.position.clone();
+    n.obj.position.copy(n.home); n.obj.updateMatrixWorld(true);
+    box.expandByObject(n.obj);
+    n.obj.position.copy(save); n.obj.updateMatrixWorld(true);
+  }
+  return box;
+}
+
+function frame(step, instant) {
+  const ids = step.focus || (step.new && step.new.length ? [...step.new] : step.show);
+  const box = worldBox(ids);
+  const all = worldBox(step.show);
+  const center = box.getCenter(new THREE.Vector3());
+  let radius = box.getSize(new THREE.Vector3()).length() / 2;
+  radius = Math.max(radius, all.getSize(new THREE.Vector3()).length() / 2 * 0.55, 26);
+  const dir = new THREE.Vector3(...step.view.dir).normalize();
+  const fov = THREE.MathUtils.degToRad(camera.fov);
+  const aspectFix = Math.max(1, 1.15 / camera.aspect);
+  const dist = (radius / Math.sin(fov / 2)) * 1.05 * aspectFix;
+  const to = center.clone().addScaledVector(dir, dist);
+  if (instant) { camera.position.copy(to); controls.target.copy(center); controls.update(); return; }
+  camAnim = { t0: performance.now(), dur: 750, fromPos: camera.position.clone(), fromTgt: controls.target.clone(), toPos: to, toTgt: center };
+}
+
+function offsetFor(step, id) {
+  const f = step.from;
+  let v = [0, 25, 0];
+  if (Array.isArray(f)) v = f; else if (f && f[id]) v = f[id];
+  else if (nodes[id] && nodes[id].kind === "wire") v = [0, 0, 0];
+  // display offset -> root-local (root may be flipped)
+  return new THREE.Vector3(...v).applyQuaternion(root.quaternion.clone().invert());
+}
+
+function playIn(step) {
+  newIds = (step.new || []).filter((id) => nodes[id]);
+  clearOutlines();
+  for (const id of newIds) if (nodes[id].kind !== "wire") addOutline(nodes[id]);
+  anim = { t0: performance.now() + 450, dur: 1000, items: newIds.map((id) => ({ n: nodes[id], off: offsetFor(step, id) })) };
+  for (const it of anim.items) {
+    it.n.obj.position.copy(it.n.home).add(it.off);
+    if (it.n.kind === "wire") { it.n.mat.transparent = true; it.n.mat.opacity = 0; }
+  }
+}
+
+function showStep(i, instant) {
+  idx = Math.max(0, Math.min(STEPS.length - 1, i));
+  const step = STEPS[idx];
+  radio().step = idx; save();
+  const show = new Set(step.show), ghost = new Set(step.ghost || []);
+  root.rotation.set(step.flip ? Math.PI : 0, 0, 0);
+  root.updateMatrixWorld(true);
+  for (const [id, n] of Object.entries(nodes)) {
+    n.obj.visible = show.has(id) || (n.kind === "plug" && show.has("wire_" + n.wire));
+    n.obj.position.copy(n.home);
+    n.mat.emissive && n.mat.emissive.set(0x000000);
+    const g = ghost.has(id);
+    n.mat.transparent = g || n.kind === "clear";
+    n.mat.opacity = g ? 0.16 : n.baseOpacity;
+    n.mat.depthWrite = !(g || n.kind === "clear");
+    n.mat.needsUpdate = true;
+  }
+  spin = !!step.spin;
+  controls.autoRotate = spin; controls.autoRotateSpeed = 1.2;
+  frame(step, instant);
+  playIn(step);
+  renderPanel(step);
+}
+
+/* ---------------- panel ---------------- */
+const ICONS = {
+  insert3: `<rect x="15" y="10" width="18" height="28" rx="3" fill="#d4ad34" stroke="#8a6d12" stroke-width="2"/><path d="M15 16h18M15 22h18M15 28h18M15 34h18" stroke="#8a6d12" stroke-width="1.6"/><ellipse cx="24" cy="10" rx="9" ry="3" fill="#e9c75a" stroke="#8a6d12" stroke-width="2"/><ellipse cx="24" cy="10" rx="4" ry="1.4" fill="#5a470d"/><text x="24" y="47" font-size="9" text-anchor="middle" font-weight="900" fill="#18223a">M3</text>`,
+  insert2: `<rect x="17" y="14" width="14" height="22" rx="3" fill="#d4ad34" stroke="#8a6d12" stroke-width="2"/><path d="M17 20h14M17 26h14M17 32h14" stroke="#8a6d12" stroke-width="1.6"/><ellipse cx="24" cy="14" rx="7" ry="2.5" fill="#e9c75a" stroke="#8a6d12" stroke-width="2"/><text x="24" y="47" font-size="9" text-anchor="middle" font-weight="900" fill="#18223a">M2</text>`,
+  screw: `<rect x="14" y="4" width="20" height="9" rx="2" fill="#aab3bd" stroke="#4c5560" stroke-width="2"/><rect x="20" y="13" width="8" height="28" fill="#c3cad2" stroke="#4c5560" stroke-width="2"/><path d="M20 18l8 3M20 23l8 3M20 28l8 3M20 33l8 3" stroke="#4c5560" stroke-width="1.5"/>`,
+  screw2: `<rect x="16" y="8" width="16" height="7" rx="2" fill="#aab3bd" stroke="#4c5560" stroke-width="2"/><rect x="21" y="15" width="6" height="14" fill="#c3cad2" stroke="#4c5560" stroke-width="2"/><path d="M21 19l6 2M21 23l6 2" stroke="#4c5560" stroke-width="1.4"/>`,
+  screw2l: `<rect x="16" y="3" width="16" height="7" rx="2" fill="#aab3bd" stroke="#4c5560" stroke-width="2"/><rect x="21" y="10" width="6" height="33" fill="#c3cad2" stroke="#4c5560" stroke-width="2"/><path d="M21 15l6 2M21 20l6 2M21 25l6 2M21 30l6 2M21 35l6 2" stroke="#4c5560" stroke-width="1.4"/>`,
+  washer: `<circle cx="24" cy="24" r="15" fill="var(--accentc,#2f63d6)" stroke="#18223a" stroke-width="2"/><circle cx="24" cy="24" r="6" fill="#f3f6fb" stroke="#18223a" stroke-width="2"/>`,
+  board: `<rect x="6" y="12" width="36" height="24" rx="3" fill="#2b3a33" stroke="#111" stroke-width="2"/><rect x="18" y="18" width="12" height="12" rx="1.5" fill="#1a1a1a"/><path d="M9 12v-4M14 12v-4M19 12v-4M24 12v-4M29 12v-4M34 12v-4M39 12v-4" stroke="#c9a227" stroke-width="2.2"/>`,
+  switch: `<rect x="10" y="18" width="28" height="20" rx="3" fill="#ddd" stroke="#555" stroke-width="2"/><rect x="18" y="8" width="12" height="11" rx="2" fill="#f2cf3c" stroke="#8b6f0f" stroke-width="2"/><path d="M17 38v6M30 38v6" stroke="#c9a227" stroke-width="2.2"/>`,
+  cap: `<ellipse cx="24" cy="30" rx="18" ry="7" fill="var(--accentc,#2f63d6)" stroke="#18223a" stroke-width="2"/><rect x="6" y="20" width="36" height="10" fill="var(--accentc,#2f63d6)"/><ellipse cx="24" cy="20" rx="18" ry="7" fill="var(--accentc,#2f63d6)" stroke="#18223a" stroke-width="2"/><path d="M24 15v5" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M19.5 17.5a6 5 0 1 0 9 0" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`,
+  knob: `<ellipse cx="24" cy="32" rx="17" ry="7" fill="var(--accentc,#2f63d6)" stroke="#18223a" stroke-width="2"/><rect x="7" y="16" width="34" height="16" fill="var(--accentc,#2f63d6)"/><ellipse cx="24" cy="16" rx="17" ry="7" fill="var(--accentc,#2f63d6)" stroke="#18223a" stroke-width="2"/>`,
+  grille: `<circle cx="24" cy="24" r="19" fill="var(--accentc,#2f63d6)" stroke="#18223a" stroke-width="2"/><path d="M12 17h24M10 22h28M10 27h28M12 32h24" stroke="#f3f6fb" stroke-width="2.4"/>`,
+  speaker: `<rect x="5" y="5" width="38" height="38" rx="8" fill="#4a4d55" stroke="#222" stroke-width="2"/><circle cx="24" cy="24" r="14" fill="#30333a" stroke="#777" stroke-width="2"/><circle cx="24" cy="24" r="5" fill="#666"/>`,
+  led: `<path d="M17 26v-9a7 7 0 0 1 14 0v9z" fill="#f4f1d0" stroke="#999" stroke-width="2"/><rect x="15" y="25" width="18" height="4" fill="#e9e5c0" stroke="#999" stroke-width="2"/><path d="M20 29v15M28 29v10" stroke="#9aa3ad" stroke-width="2.2"/>`,
+  resistor: `<path d="M4 24h9M35 24h9" stroke="#9aa3ad" stroke-width="2.4"/><rect x="13" y="17" width="22" height="14" rx="6" fill="#e3c99a" stroke="#8a6d3a" stroke-width="2"/><path d="M19 17v14M24 17v14" stroke="#d8342c" stroke-width="2.6"/><path d="M29 17v14" stroke="#7b4a2a" stroke-width="2.6"/>`,
+  wire: `<path d="M8 40c8-20 24-8 32-30" fill="none" stroke="#2f6be0" stroke-width="4" stroke-linecap="round"/><rect x="34" y="4" width="9" height="12" rx="2" fill="#222"/><rect x="5" y="34" width="9" height="12" rx="2" fill="#222"/>`,
+  bumpon: `<ellipse cx="24" cy="28" rx="15" ry="6" fill="#3b3b3b"/><ellipse cx="24" cy="24" rx="15" ry="6" fill="#555" stroke="#222" stroke-width="2"/>`,
+  iron: `<path d="M8 40l18-18" stroke="#d8342c" stroke-width="7" stroke-linecap="round"/><path d="M26 22l12-12" stroke="#9aa3ad" stroke-width="3.5" stroke-linecap="round"/>`,
+  solder: `<path d="M8 40l18-18" stroke="#2f6be0" stroke-width="7" stroke-linecap="round"/><path d="M26 22l12-12" stroke="#9aa3ad" stroke-width="3" stroke-linecap="round"/><circle cx="39" cy="9" r="2.5" fill="#f08a1c"/>`,
+  hex: `<path d="M10 12h22l6 6v24" fill="none" stroke="#4c5560" stroke-width="5" stroke-linejoin="round"/>`,
+  pliers: `<path d="M10 42l12-16M38 42l-12-16" stroke="#d8342c" stroke-width="6" stroke-linecap="round"/><path d="M22 26l2-20M26 26l-2-20" stroke="#4c5560" stroke-width="4" stroke-linecap="round"/>`,
+  usb: `<rect x="17" y="6" width="14" height="14" rx="3" fill="#ddd" stroke="#555" stroke-width="2"/><rect x="21" y="10" width="6" height="3" rx="1" fill="#555"/><path d="M24 20v24" stroke="#333" stroke-width="5" stroke-linecap="round"/>`,
+  tape: `<circle cx="24" cy="24" r="16" fill="#f0eccd" stroke="#a49e6e" stroke-width="2"/><circle cx="24" cy="24" r="8" fill="#f3f6fb" stroke="#a49e6e" stroke-width="2"/>`,
+  screwdriver: `<path d="M8 40l14-14" stroke="#d8342c" stroke-width="8" stroke-linecap="round"/><path d="M22 26l18-18" stroke="#9aa3ad" stroke-width="3" stroke-linecap="round"/>`,
+};
+const icon = (k) => `<svg viewBox="0 0 48 48">${ICONS[k] || ICONS.board}</svg>`;
+
+function endText(e) {
+  const [k, p] = e;
+  if (k === "esp") return `ESP32 ${p.replace("R_", "")}${p === "GND" ? " (left)" : p === "R_GND" ? " (right)" : ""}`;
+  if (k === "amp") return `amp ${p}`;
+  if (k === "term") return `amp terminal ${p}`;
+  if (k === "spk") return `speaker ${p} tab`;
+  if (k === "enc") return `encoder ${p}`;
+  if (k === "sw") return `${p} switch`;
+  if (k === "led") return p === "+" ? "220 Ω → LED long leg" : "LED short leg";
+  return p;
+}
+
+function wireCards(ids) {
+  const r = radio();
+  return `<div class="wires">${ids.map((wid) => {
+    const id = wid.replace("wire_", ""), w = WIRES[id], c = r.wires[id];
+    const cut = meta ? (meta.wires.find((x) => x.id === id) || {}).cut : null;
+    return `<div class="wire"><div class="stripe" style="background:${colourHex(c)}"></div>
+      <div><div class="ends">${endText(w.a)}<span class="arrow">→</span>${endText(w.b)}</div>
+      <div class="meta"><span class="cname">${colourName(c)}</span>${cut ? ` · cut ${cut} mm` : ""}</div></div></div>`;
+  }).join("")}</div>`;
+}
+
+// ESP32 as you see it in the base: pins up, USB-C at the back (top of the drawing)
+function espBoard(ids) {
+  if (!meta) return "";
+  const r = radio(), P = meta.pins.esp32;
+  const used = {};
+  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.a[0] === "esp") used[w.a[1]] = colourHex(r.wires[id]); }
+  if (!Object.keys(used).length) return "";
+  const [[x0, y0], [x1, y1]] = meta.pins.esp_outline;
+  const Y = (y) => (y1 - y) + 4;   // back at top
+  let s = `<svg class="board" viewBox="-35 -2 70 ${y1 - y0 + 14}" font-family="Nunito, sans-serif">`;
+  s += `<rect x="${x0}" y="${Y(y1)}" width="${x1 - x0}" height="${y1 - y0}" rx="2" fill="#2a2d33"/>`;
+  s += `<rect x="-4.6" y="${Y(y1) - 1.6}" width="9.2" height="4" rx="1.4" fill="#b9c0c9"/>`;
+  s += `<text x="0" y="${Y(y1) + 7.5}" font-size="3" fill="#cfd6e0" text-anchor="middle" font-weight="800">USB-C · back</text>`;
+  s += `<text x="0" y="${Y(y0) - 3}" font-size="3" fill="#cfd6e0" text-anchor="middle" font-weight="800">front</text>`;
+  for (const [key, p] of Object.entries(P)) {
+    const [x, y] = p.xy, c = used[key], left = x < 0;
+    const lx = left ? x - 3.4 : x + 3.4;
+    if (c) {
+      s += `<circle cx="${x}" cy="${Y(y)}" r="1.7" fill="${c}" stroke="#fff" stroke-width=".7"/>`;
+      s += `<rect x="${left ? lx - 15 : lx - 0.6}" y="${Y(y) - 1.9}" width="15.6" height="3.8" rx="1.9" fill="${c}" stroke="rgba(0,0,0,.3)" stroke-width=".3"/>`;
+      const light = ["#f5f5f5", "#f4d22a", "#9a9da3", "#33c3d8", "#f07ab8"].includes(c) || /^#[ef]/i.test(c);
+      s += `<text x="${left ? lx - 7.2 : lx + 7.2}" y="${Y(y) + 1.1}" font-size="2.8" font-weight="900" text-anchor="middle" fill="${light ? "#18223a" : "#fff"}">${p.name}</text>`;
+    } else {
+      s += `<circle cx="${x}" cy="${Y(y)}" r="0.9" fill="#c9a227"/>`;
+      s += `<text x="${left ? lx : lx}" y="${Y(y) + 0.9}" font-size="2.3" fill="#8b93a3" text-anchor="${left ? "end" : "start"}">${p.name}</text>`;
+    }
+  }
+  return `<div class="board-title">ESP32 from above (pins up)</div>` + s + `</svg>`;
+}
+
+function ampBoard(ids) {
+  if (!meta) return "";
+  const r = radio(), used = {};
+  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "amp") used[w.b[1]] = colourHex(r.wires[id]); }
+  if (!Object.keys(used).length) return "";
+  const P = meta.pins.amp, [[x0, y0], [x1, y1]] = meta.pins.amp_outline;
+  const Y = (y) => (y1 - y) + 8;
+  let s = `<svg class="board amp" viewBox="${x0 - 3} 0 ${x1 - x0 + 6} ${y1 - y0 + 14}" font-family="Nunito, sans-serif">`;
+  s += `<rect x="${x0}" y="${Y(y1)}" width="${x1 - x0}" height="${y1 - y0}" rx="1.5" fill="#2f8f4e"/>`;
+  s += `<rect x="${(x0 + x1) / 2 - 4}" y="${Y(y0) - 5}" width="8" height="5" rx=".8" fill="#2f6be0"/>`;
+  s += `<text x="${(x0 + x1) / 2}" y="${Y(y0) + 4}" font-size="2.4" text-anchor="middle" fill="#5b6782" font-weight="800">terminal · front</text>`;
+  for (const [n, p] of Object.entries(P)) {
+    const [x, y] = p.xy, c = used[n];
+    s += `<circle cx="${x}" cy="${Y(y)}" r="${c ? 1.25 : 0.7}" fill="${c || "#c9a227"}" stroke="${c ? "#fff" : "none"}" stroke-width=".5"/>`;
+    s += `<text x="${x}" y="${Y(y) - 2.6}" font-size="${c ? 2.2 : 1.8}" text-anchor="middle" font-weight="${c ? 900 : 700}" fill="${c ? "#18223a" : "#8b93a3"}" transform="rotate(-45 ${x} ${Y(y) - 2.6})">${n}</text>`;
+  }
+  return `<div class="board-title">Amp from above (Vin on the left)</div>` + s + `</svg>`;
+}
+
+function encBoard(ids) {
+  const r = radio(), used = {};
+  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "enc") used[w.b[1]] = colourHex(r.wires[id]); }
+  if (!Object.keys(used).length) return "";
+  const order = ["GND", "+", "SW", "DT", "CLK"];
+  let s = `<svg class="board" viewBox="0 0 80 34" font-family="Nunito, sans-serif"><rect x="6" y="4" width="68" height="16" rx="2" fill="#c94a46"/>`;
+  order.forEach((n, i) => {
+    const x = 16 + i * 12, c = used[n] || "#c9a227";
+    s += `<rect x="${x - 3}" y="16" width="6" height="12" rx="1" fill="${c}" stroke="#18223a" stroke-width=".5"/>`;
+    s += `<text x="${x}" y="13" font-size="4" text-anchor="middle" fill="#fff" font-weight="900">${n}</text>`;
+  });
+  return `<div class="board-title">Encoder pins (names as printed on the board)</div>` + s + `</svg>`;
+}
+
+function renderPanel(step) {
+  const r = radio();
+  $("#badge-num").textContent = idx === 0 ? "★" : idx;
+  $("#sec").textContent = step.sec;
+  $("#title").textContent = step.title;
+  document.documentElement.style.setProperty("--accentc", colourHex(r.accent));
+  $("#need").innerHTML = (step.need || []).map(([k, n, l]) => `<div class="part">${icon(k)}<span class="n">${n}×</span><span class="l">${l}</span></div>`).join("");
+  let html = step.body || "";
+  const ids = (step.wires || []).map((x) => (x.startsWith("wire_") ? x : "wire_" + x));
+  html = html.replace("{{wires}}", ids.length ? wireCards(ids) : "").replace("{{boards}}", espBoard(ids) + ampBoard(ids) + encBoard(ids));
+  if (step.checks) {
+    html += `<ul class="checks">${step.checks.map((c, i) => `<li><input type="checkbox" id="ck${i}"><label for="ck${i}">${c}</label></li>`).join("")}</ul>`;
+  }
+  if (step.video) html += `<a class="video" href="${step.video.url}" target="_blank" rel="noopener"><span class="play">▶</span>${step.video.title}<span class="len">${step.video.len}</span></a>`;
+  $("#body").innerHTML = html;
+  $("#panel").scrollTop = 0;
+  $("#btn-prev").disabled = idx === 0;
+  $("#btn-next").textContent = idx === STEPS.length - 1 ? "✓" : "›";
+  const done = new Set(r.done);
+  $("#fill").style.width = `${(done.size / (STEPS.length - 1)) * 100}%`;
+  $("#count").textContent = idx === 0 ? `${STEPS.length - 1} steps` : `Step ${idx} of ${STEPS.length - 1}`;
+}
+
+/* ---------------- sheets ---------------- */
+function openSheet(id) { $(id).hidden = false; }
+document.querySelectorAll(".sheet").forEach((s) => s.addEventListener("click", (e) => { if (e.target === s || e.target.closest("[data-close]")) s.hidden = true; }));
+
+function renderStepList() {
+  const done = new Set(radio().done);
+  let html = "", sec = "";
+  STEPS.forEach((s, i) => {
+    if (s.sec !== sec) { sec = s.sec; html += `<div class="list-sec">${sec}</div>`; }
+    html += `<button class="step-row ${i === idx ? "on" : ""} ${done.has(i) ? "done" : ""}" data-i="${i}"><span class="num">${done.has(i) ? "✓" : i === 0 ? "★" : i}</span>${s.title}</button>`;
+  });
+  $("#step-list").innerHTML = html;
+}
+$("#step-list").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) { $("#sheet-steps").hidden = true; showStep(+b.dataset.i); } });
+$("#btn-steps").onclick = () => { renderStepList(); openSheet("#sheet-steps"); };
+
+let openPal = null, confirmDel = false, renaming = false;
+function renderColours() {
+  const r = radio();
+  const chip = (c, sel, attr) => `<button class="pc ${sel ? "sel" : ""}" style="background:${c[1]}" title="${c[0]}" ${attr}="${c[0]}"></button>`;
+  const custom = (cur, attr) => `<label class="pc custom ${cur.startsWith("#") ? "sel" : ""}" title="any colour"><input type="color" value="${cur.startsWith("#") ? cur : "#888888"}" ${attr}></label>`;
+  let h = `<div class="radios">${db.radios.map((x, i) => `<button class="radio-chip ${i === db.current ? "on" : ""}" data-radio="${i}"><span class="swatch" style="background:${colourHex(x.body)};border-color:#18223a33"></span>${escapeHtml(x.name)}</button>`).join("")}
+    <button class="radio-chip add" data-act="new">+ New radio</button></div>`;
+  if (renaming) h += `<div class="row-tools"><input class="namebox" id="namebox" value="${escapeHtml(r.name)}"><button class="btn primary" data-act="rename-ok">Save name</button></div>`;
+  else h += `<div class="row-tools"><button class="btn" data-act="rename">Rename</button><button class="btn" data-act="copy">Duplicate</button><button class="btn" data-act="share">Copy link to this radio</button>${db.radios.length > 1 ? `<button class="btn danger" data-act="del">Delete</button>` : ""}</div>`;
+  if (confirmDel) h += `<div class="confirm">Delete “${escapeHtml(r.name)}” and its progress? <button class="btn danger" data-act="del-ok">Yes, delete</button><button class="btn" data-act="del-no">Keep it</button></div>`;
+
+  const row = (key, what, sub, cur, list, attr) => {
+    const open = openPal === key;
+    return `<div class="crow"><div class="what">${what}${sub ? `<small>${sub}</small>` : ""}</div>
+      <button class="cur" style="background:${colourHex(cur)}" data-open="${key}" aria-label="change colour"></button>
+      ${open ? `<div class="palette">${list.map((c) => chip(c, cur === c[0], attr)).join("")}${custom(cur, attr + "-custom")}</div>` : ""}</div>`;
+  };
+  h += `<div class="cgroup">Case</div>`;
+  h += row("body", "Body (top and bottom)", "", r.body, FILAMENTS, "data-body");
+  h += row("accent", "Grille, knob, caps, washers", "", r.accent, FILAMENTS, "data-accent");
+  for (const g of WIRE_GROUPS) {
+    h += `<div class="cgroup">${g} wires</div>`;
+    for (const [id, w] of Object.entries(WIRES)) if (w.group === g)
+      h += row("w:" + id, `${endText(w.a)} → ${endText(w.b)}`, colourName(r.wires[id]), r.wires[id], PALETTE, `data-wire="${id}" data-c`);
+  }
+  $("#colour-ui").innerHTML = h;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+$("#colour-ui").addEventListener("click", (e) => {
+  const t = e.target.closest("button"); if (!t) return;
+  const r = radio();
+  if (t.dataset.radio) { db.current = +t.dataset.radio; confirmDel = renaming = false; save(); applyColours(); showStep(radio().step || 0, true); }
+  else if (t.dataset.open) openPal = openPal === t.dataset.open ? null : t.dataset.open;
+  else if (t.dataset.body) r.body = t.dataset.body;
+  else if (t.dataset.accent) r.accent = t.dataset.accent;
+  else if (t.dataset.wire) r.wires[t.dataset.wire] = t.dataset.c;
+  else if (t.dataset.act === "new") { db.radios.push(newRadio(`Radio ${db.radios.length + 1}`)); db.current = db.radios.length - 1; renaming = true; showStep(0, true); }
+  else if (t.dataset.act === "copy") { const c = JSON.parse(JSON.stringify(r)); c.id = newRadio("x").id; c.name = r.name + " copy"; c.done = []; c.step = 0; db.radios.push(c); db.current = db.radios.length - 1; renaming = true; }
+  else if (t.dataset.act === "rename") renaming = true;
+  else if (t.dataset.act === "rename-ok") { const v = $("#namebox").value.trim(); if (v) r.name = v; renaming = false; }
+  else if (t.dataset.act === "del") confirmDel = true;
+  else if (t.dataset.act === "del-no") confirmDel = false;
+  else if (t.dataset.act === "del-ok") { db.radios.splice(db.current, 1); db.current = 0; confirmDel = false; showStep(radio().step || 0, true); }
+  else if (t.dataset.act === "share") {
+    const url = location.origin + location.pathname + "#radio=" + shareCode(r);
+    navigator.clipboard.writeText(url).then(() => toast("Link copied: open it on another device to get this radio's colours"), () => prompt("Copy this link", url));
+  }
+  if (t.dataset.body || t.dataset.accent || t.dataset.wire) openPal = null;
+  save(); applyColours(); renderColours(); renderPanel(STEPS[idx]);
+});
+$("#colour-ui").addEventListener("input", (e) => {
+  const t = e.target; if (t.type !== "color") return;
+  const r = radio();
+  if (t.hasAttribute("data-body-custom")) r.body = t.value;
+  else if (t.hasAttribute("data-accent-custom")) r.accent = t.value;
+  else if (t.hasAttribute("data-wire-custom")) r.wires[t.closest(".crow").querySelector("[data-open]").dataset.open.slice(2)] = t.value;
+  save(); applyColours(); renderPanel(STEPS[idx]);
+  t.closest(".crow").querySelector(".cur").style.background = t.value;
+});
+$("#colour-ui").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "namebox") $("[data-act=rename-ok]").click(); });
+const openColours = () => { openPal = null; confirmDel = renaming = false; renderColours(); openSheet("#sheet-colours"); };
+$("#btn-colours").onclick = openColours;
+$("#btn-radio").onclick = openColours;
+
+/* ---------------- nav ---------------- */
+function next() {
+  const r = radio();
+  if (idx > 0 && !r.done.includes(idx)) r.done.push(idx);
+  save();
+  if (idx < STEPS.length - 1) showStep(idx + 1); else { renderPanel(STEPS[idx]); toast("All done! 📻"); }
+}
+$("#btn-next").onclick = next;
+$("#btn-prev").onclick = () => showStep(idx - 1);
+$("#btn-replay").onclick = () => { root.updateMatrixWorld(true); playIn(STEPS[idx]); };
+$("#btn-reset").onclick = () => frame(STEPS[idx]);
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "ArrowRight") next(); else if (e.key === "ArrowLeft") showStep(idx - 1);
+});
+controls.addEventListener("start", () => { camAnim = null; if (spin) controls.autoRotate = false; });
+
+let toastT;
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2800); }
+
+/* ---------------- loop ---------------- */
+function resize() {
+  const v = $("#viewer"), w = v.clientWidth, h = v.clientHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(() => { resize(); }).observe($("#viewer"));
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  if (camAnim) {
+    const t = Math.min(1, (now - camAnim.t0) / camAnim.dur), k = ease(t);
+    camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, k);
+    controls.target.lerpVectors(camAnim.fromTgt, camAnim.toTgt, k);
+    if (t >= 1) camAnim = null;
+  }
+  if (anim) {
+    const t = Math.max(0, Math.min(1, (now - anim.t0) / anim.dur)), k = ease(t);
+    for (const it of anim.items) {
+      it.n.obj.position.copy(it.n.home).addScaledVector(it.off, 1 - k);
+      if (it.n.kind === "wire") it.n.mat.opacity = k;
+    }
+    if (t >= 1) { for (const it of anim.items) if (it.n.kind === "wire") { it.n.mat.transparent = false; it.n.mat.opacity = 1; } anim = null; }
+  }
+  const pulse = 0.5 + 0.5 * Math.sin(now / 240);
+  outlineMat.opacity = 0.45 + 0.5 * pulse;
+  if (outlineMat.userData.shader) outlineMat.userData.shader.uniforms.grow.value = 0.45 + 0.55 * pulse;
+  outlineXray.opacity = 0.12 + 0.22 * pulse;
+  if (outlineXray.userData.shader) outlineXray.userData.shader.uniforms.grow.value = 0.8 + 0.7 * pulse;
+  for (const id of newIds) { const n = nodes[id]; if (n && n.kind === "wire" && n.mat.emissive) n.mat.emissive.copy(NEW_GLOW).multiplyScalar(0.12 + 0.18 * pulse); }
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+(async function start() {
+  importFromHash();
+  resize();
+  renderPanel(STEPS[0]);
+  try {
+    await loadModel();
+    $("#loading").hidden = true;
+  } catch (e) {
+    $("#loading").textContent = "Couldn't load the 3D radio. Check the internet connection and reload.";
+    console.error(e);
+  }
+  showStep(radio().step || 0, true);
+  window.goStep = (i) => showStep(i);   // handy for testing
+  requestAnimationFrame(tick);
+})();

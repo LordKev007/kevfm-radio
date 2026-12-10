@@ -1,0 +1,873 @@
+{
+ "nodes": [
+  {
+   "id": "case_top",
+   "color": "body",
+   "kind": "part"
+  },
+  {
+   "id": "case_base",
+   "color": "body",
+   "kind": "part"
+  },
+  {
+   "id": "case_ring",
+   "color": "#e8f1ff",
+   "kind": "clear"
+  },
+  {
+   "id": "grille",
+   "color": "accent",
+   "kind": "part"
+  },
+  {
+   "id": "knob",
+   "color": "accent",
+   "kind": "part"
+  },
+  {
+   "id": "cap_power",
+   "color": "accent",
+   "kind": "part"
+  },
+  {
+   "id": "cap_sleep",
+   "color": "accent",
+   "kind": "part"
+  },
+  {
+   "id": "speaker",
+   "color": "#4a4d55",
+   "kind": "part"
+  },
+  {
+   "id": "esp32",
+   "color": "#2a2d33",
+   "kind": "part"
+  },
+  {
+   "id": "amp",
+   "color": "#2f8f4e",
+   "kind": "part"
+  },
+  {
+   "id": "encoder",
+   "color": "#c94a46",
+   "kind": "part"
+  },
+  {
+   "id": "mx_sleep",
+   "color": "#e9a23b",
+   "kind": "part"
+  },
+  {
+   "id": "mx_power",
+   "color": "#e9a23b",
+   "kind": "part"
+  },
+  {
+   "id": "led",
+   "color": "#f4f1d0",
+   "kind": "part"
+  },
+  {
+   "id": "duponts",
+   "color": "#1d1f24",
+   "kind": "part"
+  },
+  {
+   "id": "ins_top_m3",
+   "color": "#c9a227",
+   "kind": "insert"
+  },
+  {
+   "id": "ins_enc_m2",
+   "color": "#c9a227",
+   "kind": "insert"
+  },
+  {
+   "id": "ins_esp_top_m2",
+   "color": "#c9a227",
+   "kind": "insert"
+  },
+  {
+   "id": "ins_esp_floor_m2",
+   "color": "#c9a227",
+   "kind": "insert"
+  },
+  {
+   "id": "ins_amp_m2",
+   "color": "#c9a227",
+   "kind": "insert"
+  },
+  {
+   "id": "amp_washers",
+   "color": "accent",
+   "kind": "part"
+  },
+  {
+   "id": "spk_washers",
+   "color": "accent",
+   "kind": "part"
+  },
+  {
+   "id": "scr_esp_m2x4",
+   "color": "#9aa3ad",
+   "kind": "screw"
+  },
+  {
+   "id": "scr_esp_m2x10",
+   "color": "#9aa3ad",
+   "kind": "screw"
+  },
+  {
+   "id": "scr_amp_m2x6",
+   "color": "#9aa3ad",
+   "kind": "screw"
+  },
+  {
+   "id": "scr_enc_m2x4",
+   "color": "#9aa3ad",
+   "kind": "screw"
+  },
+  {
+   "id": "scr_spk_m3x8",
+   "color": "#9aa3ad",
+   "kind": "screw"
+  },
+  {
+   "id": "scr_m3x10",
+   "color": "#9aa3ad",
+   "kind": "screw"
+  },
+  {
+   "id": "bumpons",
+   "color": "#3b3b3b",
+   "kind": "part"
+  },
+  {
+   "id": "wire_amp_bclk",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "amp_bclk"
+  },
+  {
+   "id": "plug_amp_bclk",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "amp_bclk"
+  },
+  {
+   "id": "wire_amp_lrc",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "amp_lrc"
+  },
+  {
+   "id": "plug_amp_lrc",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "amp_lrc"
+  },
+  {
+   "id": "wire_amp_din",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "amp_din"
+  },
+  {
+   "id": "plug_amp_din",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "amp_din"
+  },
+  {
+   "id": "wire_amp_vin",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "amp_vin"
+  },
+  {
+   "id": "plug_amp_vin",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "amp_vin"
+  },
+  {
+   "id": "wire_amp_gnd",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "amp_gnd"
+  },
+  {
+   "id": "plug_amp_gnd",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "amp_gnd"
+  },
+  {
+   "id": "wire_amp_sd",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "amp_sd"
+  },
+  {
+   "id": "plug_amp_sd",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "amp_sd"
+  },
+  {
+   "id": "wire_spk_pos",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "spk_pos"
+  },
+  {
+   "id": "wire_spk_neg",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "spk_neg"
+  },
+  {
+   "id": "wire_enc_clk",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "enc_clk"
+  },
+  {
+   "id": "plug_enc_clk",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "enc_clk"
+  },
+  {
+   "id": "wire_enc_dt",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "enc_dt"
+  },
+  {
+   "id": "plug_enc_dt",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "enc_dt"
+  },
+  {
+   "id": "wire_enc_sw",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "enc_sw"
+  },
+  {
+   "id": "plug_enc_sw",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "enc_sw"
+  },
+  {
+   "id": "wire_enc_vcc",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "enc_vcc"
+  },
+  {
+   "id": "plug_enc_vcc",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "enc_vcc"
+  },
+  {
+   "id": "wire_enc_gnd",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "enc_gnd"
+  },
+  {
+   "id": "plug_enc_gnd",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "enc_gnd"
+  },
+  {
+   "id": "wire_sleep_sig",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "sleep_sig"
+  },
+  {
+   "id": "plug_sleep_sig",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "sleep_sig"
+  },
+  {
+   "id": "wire_power_sig",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "power_sig"
+  },
+  {
+   "id": "plug_power_sig",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "power_sig"
+  },
+  {
+   "id": "wire_sleep_gnd",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "sleep_gnd"
+  },
+  {
+   "id": "plug_sleep_gnd",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "sleep_gnd"
+  },
+  {
+   "id": "wire_power_gnd",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "power_gnd"
+  },
+  {
+   "id": "plug_power_gnd",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "power_gnd"
+  },
+  {
+   "id": "wire_led_pos",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "led_pos"
+  },
+  {
+   "id": "plug_led_pos",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "led_pos"
+  },
+  {
+   "id": "wire_led_neg",
+   "color": "wire",
+   "kind": "wire",
+   "wire": "led_neg"
+  },
+  {
+   "id": "plug_led_neg",
+   "color": "#1d1f24",
+   "kind": "plug",
+   "wire": "led_neg"
+  }
+ ],
+ "wires": [
+  {
+   "id": "amp_bclk",
+   "label": "I2S BCLK: ESP32 D26 -> amp BCLK",
+   "cut": 80,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "amp_lrc",
+   "label": "I2S LRC: ESP32 D25 -> amp LRC",
+   "cut": 70,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "amp_din",
+   "label": "I2S DIN: ESP32 D27 -> amp DIN",
+   "cut": 80,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "amp_vin",
+   "label": "Amp Vin (5 V) <- ESP32 VIN",
+   "cut": 100,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "amp_gnd",
+   "label": "Amp GND <- ESP32 GND (left)",
+   "cut": 90,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "amp_sd",
+   "label": "Amp SD (mute) <- ESP32 D21",
+   "cut": 100,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "spk_pos",
+   "label": "Speaker +: amp terminal + -> speaker tab",
+   "cut": 200,
+   "ends": "screw terminal / solder (0.5 mm\u00b2)"
+  },
+  {
+   "id": "spk_neg",
+   "label": "Speaker -: amp terminal - -> speaker tab",
+   "cut": 180,
+   "ends": "screw terminal / solder (0.5 mm\u00b2)"
+  },
+  {
+   "id": "enc_clk",
+   "label": "Encoder CLK: ESP32 D32 -> KY-040 CLK",
+   "cut": 280,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "enc_dt",
+   "label": "Encoder DT: ESP32 D33 -> KY-040 DT",
+   "cut": 280,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "enc_sw",
+   "label": "Encoder SW: ESP32 D14 -> KY-040 SW",
+   "cut": 270,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "enc_vcc",
+   "label": "Encoder + <- ESP32 3V3",
+   "cut": 260,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "enc_gnd",
+   "label": "Encoder GND <- ESP32 D22 (held LOW)",
+   "cut": 290,
+   "ends": "F-F dupont"
+  },
+  {
+   "id": "sleep_sig",
+   "label": "Button sleep: ESP32 D13 -> MX",
+   "cut": 260,
+   "ends": "F dupont / solder"
+  },
+  {
+   "id": "power_sig",
+   "label": "Button power: ESP32 D4 -> MX",
+   "cut": 260,
+   "ends": "F dupont / solder"
+  },
+  {
+   "id": "sleep_gnd",
+   "label": "Sleep button GND <- ESP32 D18 (held LOW)",
+   "cut": 280,
+   "ends": "F dupont / solder"
+  },
+  {
+   "id": "power_gnd",
+   "label": "Power button GND <- ESP32 GND (right)",
+   "cut": 250,
+   "ends": "F dupont / solder"
+  },
+  {
+   "id": "led_pos",
+   "label": "LED +: ESP32 D2 -> 220 ohm -> LED anode",
+   "cut": 110,
+   "ends": "F dupont / solder, resistor in heat-shrink"
+  },
+  {
+   "id": "led_neg",
+   "label": "LED -: LED cathode <- ESP32 D19 (held LOW)",
+   "cut": 100,
+   "ends": "F dupont / solder"
+  }
+ ],
+ "pins": {
+  "esp32": {
+   "EN": {
+    "xy": [
+     -12.8,
+     9.97
+    ],
+    "row": "L",
+    "idx": 0,
+    "name": "EN"
+   },
+   "VP36": {
+    "xy": [
+     -12.8,
+     12.51
+    ],
+    "row": "L",
+    "idx": 1,
+    "name": "VP36"
+   },
+   "VN39": {
+    "xy": [
+     -12.8,
+     15.05
+    ],
+    "row": "L",
+    "idx": 2,
+    "name": "VN39"
+   },
+   "D34": {
+    "xy": [
+     -12.8,
+     17.59
+    ],
+    "row": "L",
+    "idx": 3,
+    "name": "D34"
+   },
+   "D35": {
+    "xy": [
+     -12.8,
+     20.13
+    ],
+    "row": "L",
+    "idx": 4,
+    "name": "D35"
+   },
+   "D32": {
+    "xy": [
+     -12.8,
+     22.67
+    ],
+    "row": "L",
+    "idx": 5,
+    "name": "D32"
+   },
+   "D33": {
+    "xy": [
+     -12.8,
+     25.21
+    ],
+    "row": "L",
+    "idx": 6,
+    "name": "D33"
+   },
+   "D25": {
+    "xy": [
+     -12.8,
+     27.75
+    ],
+    "row": "L",
+    "idx": 7,
+    "name": "D25"
+   },
+   "D26": {
+    "xy": [
+     -12.8,
+     30.29
+    ],
+    "row": "L",
+    "idx": 8,
+    "name": "D26"
+   },
+   "D27": {
+    "xy": [
+     -12.8,
+     32.83
+    ],
+    "row": "L",
+    "idx": 9,
+    "name": "D27"
+   },
+   "D14": {
+    "xy": [
+     -12.8,
+     35.37
+    ],
+    "row": "L",
+    "idx": 10,
+    "name": "D14"
+   },
+   "D12": {
+    "xy": [
+     -12.8,
+     37.91
+    ],
+    "row": "L",
+    "idx": 11,
+    "name": "D12"
+   },
+   "D13": {
+    "xy": [
+     -12.8,
+     40.45
+    ],
+    "row": "L",
+    "idx": 12,
+    "name": "D13"
+   },
+   "GND": {
+    "xy": [
+     -12.8,
+     42.99
+    ],
+    "row": "L",
+    "idx": 13,
+    "name": "GND"
+   },
+   "VIN": {
+    "xy": [
+     -12.8,
+     45.53
+    ],
+    "row": "L",
+    "idx": 14,
+    "name": "VIN"
+   },
+   "R_D23": {
+    "xy": [
+     12.8,
+     9.97
+    ],
+    "row": "R",
+    "idx": 0,
+    "name": "D23"
+   },
+   "R_D22": {
+    "xy": [
+     12.8,
+     12.51
+    ],
+    "row": "R",
+    "idx": 1,
+    "name": "D22"
+   },
+   "R_TX0": {
+    "xy": [
+     12.8,
+     15.05
+    ],
+    "row": "R",
+    "idx": 2,
+    "name": "TX0"
+   },
+   "R_RX0": {
+    "xy": [
+     12.8,
+     17.59
+    ],
+    "row": "R",
+    "idx": 3,
+    "name": "RX0"
+   },
+   "R_D21": {
+    "xy": [
+     12.8,
+     20.13
+    ],
+    "row": "R",
+    "idx": 4,
+    "name": "D21"
+   },
+   "R_D19": {
+    "xy": [
+     12.8,
+     22.67
+    ],
+    "row": "R",
+    "idx": 5,
+    "name": "D19"
+   },
+   "R_D18": {
+    "xy": [
+     12.8,
+     25.21
+    ],
+    "row": "R",
+    "idx": 6,
+    "name": "D18"
+   },
+   "R_D5": {
+    "xy": [
+     12.8,
+     27.75
+    ],
+    "row": "R",
+    "idx": 7,
+    "name": "D5"
+   },
+   "R_TX2": {
+    "xy": [
+     12.8,
+     30.29
+    ],
+    "row": "R",
+    "idx": 8,
+    "name": "TX2"
+   },
+   "R_RX2": {
+    "xy": [
+     12.8,
+     32.83
+    ],
+    "row": "R",
+    "idx": 9,
+    "name": "RX2"
+   },
+   "R_D4": {
+    "xy": [
+     12.8,
+     35.37
+    ],
+    "row": "R",
+    "idx": 10,
+    "name": "D4"
+   },
+   "R_D2": {
+    "xy": [
+     12.8,
+     37.91
+    ],
+    "row": "R",
+    "idx": 11,
+    "name": "D2"
+   },
+   "R_D15": {
+    "xy": [
+     12.8,
+     40.45
+    ],
+    "row": "R",
+    "idx": 12,
+    "name": "D15"
+   },
+   "R_GND": {
+    "xy": [
+     12.8,
+     42.99
+    ],
+    "row": "R",
+    "idx": 13,
+    "name": "GND"
+   },
+   "R_3V3": {
+    "xy": [
+     12.8,
+     45.53
+    ],
+    "row": "R",
+    "idx": 14,
+    "name": "3V3"
+   }
+  },
+  "amp": {
+   "LRC": {
+    "xy": [
+     -24.38,
+     6.18
+    ],
+    "name": "LRC"
+   },
+   "BCLK": {
+    "xy": [
+     -26.92,
+     6.18
+    ],
+    "name": "BCLK"
+   },
+   "DIN": {
+    "xy": [
+     -29.46,
+     6.18
+    ],
+    "name": "DIN"
+   },
+   "GAIN": {
+    "xy": [
+     -32.0,
+     6.18
+    ],
+    "name": "GAIN"
+   },
+   "SD": {
+    "xy": [
+     -34.54,
+     6.18
+    ],
+    "name": "SD"
+   },
+   "GND": {
+    "xy": [
+     -37.08,
+     6.18
+    ],
+    "name": "GND"
+   },
+   "Vin": {
+    "xy": [
+     -39.62,
+     6.18
+    ],
+    "name": "Vin"
+   }
+  },
+  "encoder": {
+   "GND": {
+    "xy": [
+     -16.8,
+     4.28
+    ],
+    "name": "GND"
+   },
+   "+": {
+    "xy": [
+     -16.8,
+     1.74
+    ],
+    "name": "+"
+   },
+   "SW": {
+    "xy": [
+     -16.8,
+     -0.8
+    ],
+    "name": "SW"
+   },
+   "DT": {
+    "xy": [
+     -16.8,
+     -3.34
+    ],
+    "name": "DT"
+   },
+   "CLK": {
+    "xy": [
+     -16.8,
+     -5.88
+    ],
+    "name": "CLK"
+   }
+  },
+  "esp_outline": [
+   [
+    -14.25,
+    4.0
+   ],
+   [
+    14.25,
+    57.0
+   ]
+  ],
+  "amp_outline": [
+   [
+    -40.95,
+    -11.48
+   ],
+   [
+    -23.05,
+    7.48
+   ]
+  ],
+  "enc_outline": [
+   [
+    -17.12,
+    -7.15
+   ],
+   [
+    9.8,
+    12.0
+   ]
+  ]
+ }
+}
