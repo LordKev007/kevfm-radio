@@ -1,0 +1,3098 @@
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/data/www/theme.css yoRadio/data/www/theme.css
+--- upstream_yoradio/yoRadio/data/www/theme.css	2026-10-25 10:45:04.207844200 -0400
++++ yoRadio/data/www/theme.css	2026-10-25 10:53:01.719046200 -0400
+@@ -15,3 +15,7 @@
+ --section-border:       #555555;
+ --heapbar-color:        #3ea220;
+ }
++
++/* KevFM radio: one station only. Hide the station list, playlist editor and prev/next.
++   (The radio also rewrites its station list to KevFM at every boot.) */
++#toggleplaylist, #prevbutton, #nextbutton, #playlist, #pleditorwrap { display: none !important; }
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/myoptions.h yoRadio/myoptions.h
+--- upstream_yoradio/yoRadio/myoptions.h	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/myoptions.h	2026-10-27 21:04:53.651753100 -0400
+@@ -0,0 +1,56 @@
++#ifndef myoptions_h
++#define myoptions_h
++
++/*******************************************************
++  KevFM gift radio - yoRadio options
++  Board: ELEGOO EL-SM-011 ESP32 (30-pin, classic ESP32, no PSRAM)
++  Pins match E:\KevinFM\dev\gusi_radio_handwired\layout2.py and firmware_spec.md
++********************************************************/
++
++#define L10N_LANGUAGE     EN
++#define DSP_MODEL         DSP_DUMMY      /* headless: no display */
++
++/*  I2S -> MAX98357A  */
++#define I2S_DOUT          27             /* DIN  */
++#define I2S_BCLK          26             /* BCLK */
++#define I2S_LRC           25             /* LRC  */
++
++/*  KY-040 encoder. The module has its own pull-ups on CLK/DT; its GND is D22 (software ground).
++    The push switch (D14) has no pull-up on the module, so the internal pull-up stays on. */
++/*  Wired CLK -> D32, DT -> D33. yoRadio's "left/right" pins are given the other way round
++    (L = 33, R = 32) so turning the knob clockwise turns the volume UP (with L = 32 it was
++    backwards on the first assembled radio, 2026-10-27). */
++#define ENC_BTNL          33             /* DT  */
++#define ENC_BTNR          32             /* CLK */
++#define ENC_BTNB          14             /* knob press -> light mode (KevFM plugin) */
++#define ENC_INTERNALPULLUP true
++
++/*  Power / wake button (right MX) to the real GND pin. Long press = sleep, press = wake.  */
++#define BTN_MODE          4
++#define WAKE_PIN          4
++#define BTN_INTERNALPULLUP true
++
++/*  The sleep-timer button (D13), the status LED (D2) and the software grounds
++    (D18, D19, D22) are driven by the KevFM plugin, not by yoRadio.  */
++
++/*  Amp SD (D21) is also owned by the plugin: INPUT = amp on with (L+R)/2 mix, OUTPUT LOW = off.
++    Never drive it HIGH (3.3 V selects left-only). So no MUTE_PIN here.  */
++
++/*  yoRadio's own LED blinking stays off: D2 belongs to the KevFM status light.  */
++#ifdef LED_BUILTIN
++  #undef LED_BUILTIN
++#endif
++#define LED_BUILTIN       255
++
++/*  Mono speaker: mix both channels in software too, so nothing is lost if SD ever ends up
++    in a one-channel mode.  */
++#define PLAYER_FORCE_MONO true
++
++/*  Setup hotspot shown when the radio has no Wi-Fi yet  */
++/*  "KevFM-Radio-4634": the last 4 hex digits of the board's MAC, so two radios in setup
++    mode at once can be told apart (kevfm.cpp builds it)  */
++const char *kevfm_ap_ssid();
++#define apSsid            kevfm_ap_ssid()
++#define apPassword        "kevfmradio"
++
++#endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/core/audiohandlers.h yoRadio/src/core/audiohandlers.h
+--- upstream_yoradio/yoRadio/src/core/audiohandlers.h	2026-10-25 10:45:04.345373400 -0400
++++ yoRadio/src/core/audiohandlers.h	2026-10-26 20:53:52.336940700 -0400
+@@ -104,7 +104,10 @@
+     telnet.printf("##AUDIO.ID3#: %s\n", info);
+ }
+ 
++/* ==== KevFM patch: a KevFM spoken clip ended; the plugin decides what comes next ==== */
++extern __attribute__((weak)) bool kevfm_clip_eof();
+ void audio_eof_mp3(const char *info){  //end of file
++    if (kevfm_clip_eof && kevfm_clip_eof()) return;   /* KevFM patch */
+     config.sdResumePos = 0;
+     player.next();
+ }
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/core/controls.cpp yoRadio/src/core/controls.cpp
+--- upstream_yoradio/yoRadio/src/core/controls.cpp	2026-10-25 10:45:04.348367400 -0400
++++ yoRadio/src/core/controls.cpp	2026-10-27 21:12:48.849742500 -0400
+@@ -1,609 +1,620 @@
+-#include "Arduino.h"
+-#include "options.h"
+-#include "controls.h"
+-#include "config.h"
+-#include "player.h"
+-#include "display.h"
+-#include "network.h"
+-#include "netserver.h"
+-#include "../pluginsManager/pluginsManager.h"
+-
+-long encOldPosition  = 0;
+-long enc2OldPosition  = 0;
+-int lpId = -1;
+-
+-#if DSP_MODEL==DSP_DUMMY
+-#define DUMMYDISPLAY
+-#endif
+-
+-#define ISPUSHBUTTONS BTN_LEFT!=255 || BTN_CENTER!=255 || BTN_RIGHT!=255 || ENC_BTNB!=255 || BTN_UP!=255 || BTN_DOWN!=255 || ENC2_BTNB!=255 || BTN_MODE!=255
+-#if ISPUSHBUTTONS
+-#include "../OneButton/OneButton.h"
+-OneButton button[] {{BTN_LEFT, true, BTN_INTERNALPULLUP}, {BTN_CENTER, true, BTN_INTERNALPULLUP}, {BTN_RIGHT, true, BTN_INTERNALPULLUP}, {ENC_BTNB, true, ENC_INTERNALPULLUP}, {BTN_UP, true, BTN_INTERNALPULLUP}, {BTN_DOWN, true, BTN_INTERNALPULLUP}, {ENC2_BTNB, true, ENC2_INTERNALPULLUP}, {BTN_MODE, true, BTN_INTERNALPULLUP}};
+-constexpr uint8_t nrOfButtons = sizeof(button) / sizeof(button[0]);
+-#endif
+-
+-#if ENC_HALFQUARD==false
+-#define ENCODER_STEPS 4
+-#elif ENC_HALFQUARD==true
+-#define ENCODER_STEPS 2
+-#elif ENC_HALFQUARD==255
+-#define ENCODER_STEPS 1
+-#endif
+-#if ENC2_HALFQUARD==false
+-#define ENCODER2_STEPS 4
+-#elif ENC2_HALFQUARD==true
+-#define ENCODER2_STEPS 2
+-#elif ENC2_HALFQUARD==255
+-#define ENCODER2_STEPS 1
+-#endif
+-
+-#if (ENC_BTNL!=255 && ENC_BTNR!=255) || (ENC2_BTNL!=255 && ENC2_BTNR!=255)
+-  #include "../yoEncoder/yoEncoder.h"
+-  #if (ENC_BTNL!=255 && ENC_BTNR!=255)
+-    yoEncoder encoder = yoEncoder(ENC_BTNL, ENC_BTNR, ENCODER_STEPS, ENC_INTERNALPULLUP);
+-  #endif
+-  #if (ENC2_BTNL!=255 && ENC2_BTNR!=255)
+-    yoEncoder encoder2 = yoEncoder(ENC2_BTNL, ENC2_BTNR, ENCODER2_STEPS, ENC2_INTERNALPULLUP);
+-  #endif
+-#endif
+-
+-#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
+-  #include "touchscreen.h"
+-  TouchScreen touchscreen;
+-#endif
+-
+-#if IR_PIN!=255
+-#include <assert.h>
+-
+-#include "../IRremoteESP8266/IRrecv.h"
+-#include "../IRremoteESP8266/IRremoteESP8266.h"
+-#include "../IRremoteESP8266/IRac.h"
+-#include "../IRremoteESP8266/IRtext.h"
+-#include "../IRremoteESP8266/IRutils.h"
+-uint8_t irVolRepeat = 0;
+-//const uint16_t kCaptureBufferSize = 1024;
+-const uint16_t kMinUnknownSize = 12;
+-#define LEGACY_TIMING_INFO false
+-
+-IRrecv irrecv(IR_PIN, IR_BUFSIZE, IR_TIMEOUT, true);
+-decode_results irResults;
+-#endif
+-
+-#if ENC_BTNL!=255
+-void IRAM_ATTR readEncoderISR()
+-{
+-  if((SDC_CS==255 && display.mode()==LOST) || display.mode()==UPDATING) return;
+-  encoder.readEncoder_ISR();
+-}
+-#endif
+-#if ENC2_BTNL!=255
+-void IRAM_ATTR readEncoder2ISR()
+-{
+-  if((SDC_CS==255 && display.mode()==LOST) || display.mode()==UPDATING) return;
+-  encoder2.readEncoder_ISR();
+-}
+-#endif
+-
+-void initControls() {
+-  
+-#if ENC_BTNL!=255
+-  encoder.begin();
+-  encoder.setup(readEncoderISR);
+-  encoder.setBoundaries(0, 254, true);
+-  encoder.setAcceleration(config.store.encacc);
+-#endif
+-#if ENC2_BTNL!=255
+-  encoder2.begin();
+-  encoder2.setup(readEncoder2ISR);
+-  encoder2.setBoundaries(0, 254, true);
+-  encoder2.setAcceleration(config.store.encacc);
+-#endif
+-
+-#if ISPUSHBUTTONS
+-  for (int i = 0; i < nrOfButtons; i++)
+-  {
+-    if ((i == 0 && BTN_LEFT == 255) || (i == 1 && BTN_CENTER == 255) || (i == 2 && BTN_RIGHT == 255) || (i == 3 && ENC_BTNB == 255) || (i == 4 && BTN_UP == 255) || (i == 5 && BTN_DOWN == 255) || (i == 6 && ENC2_BTNB == 255) || (i == 7 && BTN_MODE == 255)) continue;
+-    button[i].attachClick([](void* p) {
+-      onBtnClick((int)p);
+-    }, (void*)i);
+-    button[i].attachDoubleClick([](void* p) {
+-      onBtnDoubleClick((int)p);
+-    }, (void*)i);
+-    button[i].attachLongPressStart([](void* p) {
+-      onBtnLongPressStart((int)p);
+-    }, (void*)i);
+-    button[i].attachLongPressStop([](void* p) {
+-      onBtnLongPressStop((int)p);
+-    }, (void*)i);
+-    button[i].setClickTicks(BTN_CLICK_TICKS);
+-    button[i].setPressTicks(BTN_PRESS_TICKS);
+-  }
+-#endif
+-#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
+-  touchscreen.init(display.width(), display.height());
+-#endif
+-#if IR_PIN!=255
+-  pinMode(IR_PIN, INPUT);
+-  assert(irutils::lowLevelSanityCheck() == 0);
+-#if DECODE_HASH
+-  irrecv.setUnknownThreshold(kMinUnknownSize);
+-#endif  // DECODE_HASH
+-  irrecv.setTolerance(config.store.irtlp);
+-  irrecv.enableIRIn();
+-#endif // IR_PIN!=255
+-}
+-
+-void loopControls() {
+-  if(display.mode()==UPDATING || display.mode()==SDCHANGE) return;
+-  if(SDC_CS==255 && display.mode()==LOST) return;
+-  if(ctrls_on_loop) ctrls_on_loop();
+-#if ENC_BTNL!=255
+-  encoder1Loop();
+-#endif
+-#if ENC2_BTNL!=255
+-  encoder2Loop();
+-#endif
+-#if ISPUSHBUTTONS
+-  for (unsigned i = 0; i < nrOfButtons; i++)
+-  {
+-    if ((i == 0 && BTN_LEFT == 255) || (i == 1 && BTN_CENTER == 255) || (i == 2 && BTN_RIGHT == 255) || (i == 3 && ENC_BTNB == 255) || (i == 4 && BTN_UP == 255) || (i == 5 && BTN_DOWN == 255) || (i == 6 && ENC2_BTNB == 255)) continue;
+-    button[i].tick();
+-    if (lpId >= 0) {
+-      if (DSP_MODEL == DSP_DUMMY && (lpId == 4 || lpId == 5)) continue;
+-      onBtnDuringLongPress(lpId);
+-    }
+-  }
+-#endif
+-#if IR_PIN!=255
+-  irLoop();
+-#endif
+-#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
+-  if (network.status == CONNECTED || network.status==SDREADY) touchscreen.loop();
+-#endif
+-}
+-#if ENC_BTNL!=255 || ENC2_BTNL!=255
+-void encodersLoop(yoEncoder *enc, bool first){
+-  if (network.status != CONNECTED && network.status!=SDREADY) return;
+-  if(display.mode()==LOST) return;
+-  int8_t encoderDelta = enc->encoderChanged();
+-  if (encoderDelta!=0)
+-  {
+-    uint8_t encBtnState = digitalRead(first?ENC_BTNB:ENC2_BTNB);
+-#   if defined(DUMMYDISPLAY) && !defined(USE_NEXTION)
+-    first = first?(first && encBtnState):(!encBtnState);
+-    if(first){
+-      int nv = config.store.volume+encoderDelta;
+-      if(nv<0) nv=0;
+-      if(nv>254) nv=254;
+-      player.setVol((uint8_t)nv);  
+-    }else{
+-      if(encoderDelta > 0) player.next(); else player.prev();
+-    }
+-#   else
+-    if(first){
+-      controlsEvent(encoderDelta > 0, encoderDelta);
+-    }else{
+-      if (encBtnState == HIGH && display.mode() == PLAYER) {
+-        if(config.store.skipPlaylistUpDown){
+-          if(encoderDelta > 0) player.next(); else player.prev();
+-          return;
+-        }
+-        display.putRequest(NEWMODE, STATIONS);
+-        while(display.mode() != STATIONS) {delay(10);}
+-      }
+-      controlsEvent(encoderDelta > 0, encoderDelta);
+-    }
+-#   endif
+-  }
+-}
+-#endif
+-
+-#if ENC_BTNL!=255
+-void encoder1Loop() {
+-  encodersLoop(&encoder, true);
+-}
+-#endif
+-
+-#if ENC2_BTNL!=255
+-void encoder2Loop() {
+-  encodersLoop(&encoder2, false);
+-}
+-#endif
+-
+-#if IR_PIN!=255
+-void irBlink() {
+-  if(REAL_LEDBUILTIN==255) return;
+-  if (player.status() == STOPPED) {
+-    for (uint8_t i = 0; i < 7; i++) {
+-      digitalWrite(REAL_LEDBUILTIN, !digitalRead(REAL_LEDBUILTIN));
+-      delay(100);
+-    }
+-  }
+-}
+-
+-void irNumber(uint8_t num) {
+-  uint16_t s;
+-  if (display.numOfNextStation == 0 && num == 0) return;
+-  display.putRequest(NEWMODE, NUMBERS);
+-  if (display.numOfNextStation > UINT16_MAX / 10) return;
+-  s = display.numOfNextStation * 10 + num;
+-  if (s > config.playlistLength()) return;
+-  display.numOfNextStation = s;
+-  display.putRequest(NEXTSTATION, s);
+-}
+-
+-void irLoop() {
+-  if (irrecv.decode(&irResults)) {
+-    if(irResults.value<256) return;
+-    if (netserver.irRecordEnable) {
+-      Serial.print(resultToHumanReadableBasic(&irResults));
+-      Serial.println("--------------------------");
+-      config.ircodes.irVals[config.irindex][config.irchck]=irResults.value;
+-      netserver.irToWs(typeToString(irResults.decode_type, irResults.repeat).c_str(), irResults.value);
+-      return;
+-    }
+-    if (!irResults.repeat/* && irResults.command!=0*/) {
+-      irVolRepeat = 0;
+-    }
+-    switch (irVolRepeat) {
+-      case 1: {
+-          controlsEvent(display.mode() == STATIONS ? false : true);
+-          break;
+-        }
+-      case 2: {
+-          controlsEvent(display.mode() == STATIONS ? true : false);
+-          break;
+-        }
+-    }
+-    for(int target=0; target<17; target++){
+-      for(int j=0; j<3; j++){
+-        if(config.ircodes.irVals[target][j]==irResults.value){
+-          if (network.status != CONNECTED && network.status!=SDREADY && target!=IR_AST) return;
+-          if(target!=IR_AST && display.mode()==LOST) return;
+-          if (display.mode() == SCREENSAVER || display.mode() == SCREENBLANK) {
+-            display.putRequest(NEWMODE, PLAYER);
+-            return;
+-          }
+-          switch (target){
+-            case IR_PLAY: {
+-                irBlink();
+-                if (display.mode() == NUMBERS) {
+-                  display.putRequest(NEWMODE, PLAYER);
+-                  player.sendCommand({PR_PLAY, display.numOfNextStation});
+-                  display.numOfNextStation = 0;
+-                  break;
+-                }
+-                onBtnClick(1);
+-                break;
+-              }
+-            case IR_PREV: {
+-                player.prev();
+-                break;
+-              }
+-            case IR_NEXT: {
+-                player.next();
+-                break;
+-              }
+-            case IR_UP: {
+-                controlsEvent(display.mode() == STATIONS ? false : true);
+-                irVolRepeat = 1;
+-                break;
+-              }
+-            case IR_DOWN: {
+-                controlsEvent(display.mode() == STATIONS ? true : false);
+-                irVolRepeat = 2;
+-                break;
+-              }
+-            case IR_HASH: {
+-                if (display.mode() == NUMBERS) {
+-                  display.putRequest(NEWMODE, PLAYER);
+-                  display.numOfNextStation = 0;
+-                  break;
+-                }
+-                display.putRequest(NEWMODE, display.mode() == PLAYER ? STATIONS : PLAYER);
+-                break;
+-              }
+-            case IR_0: {
+-                irNumber(0);
+-                break;
+-              }
+-            case IR_1: {
+-                irNumber(1);
+-                break;
+-              }
+-            case IR_2: {
+-                irNumber(2);
+-                break;
+-              }
+-            case IR_3: {
+-                irNumber(3);
+-                break;
+-              }
+-            case IR_4: {
+-                irNumber(4);
+-                break;
+-              }
+-            case IR_5: {
+-                irNumber(5);
+-                break;
+-              }
+-            case IR_6: {
+-                irNumber(6);
+-                break;
+-              }
+-            case IR_7: {
+-                irNumber(7);
+-                break;
+-              }
+-            case IR_8: {
+-                irNumber(8);
+-                break;
+-              }
+-            case IR_9: {
+-                irNumber(9);
+-                break;
+-              }
+-            case IR_AST: {
+-                //ESP.restart();
+-                onBtnClick(EVT_BTNMODE);
+-                break;
+-              }
+-          } /* switch (target) */
+-          target=17;
+-          break;
+-        } /* if(config.ircodes.irVals[target][j]==irResults.value) */
+-      }   /* for(int j=0; j<3; j++) */
+-    }     /* for(int target=0; target<16; target++) */
+-  }       /* if (irrecv.decode(&irResults)) */
+-}
+-#endif // if IR_PIN!=255
+-
+-void onBtnLongPressStart(int id) {
+-  switch ((controlEvt_e)id) {
+-    case EVT_BTNLEFT:
+-    case EVT_BTNRIGHT:
+-    case EVT_BTNUP:
+-    case EVT_BTNDOWN: {
+-        lpId = id;
+-        break;
+-      }
+-    case EVT_BTNCENTER:
+-    case EVT_ENCBTNB: {
+-#       if defined(DUMMYDISPLAY) && !defined(USE_NEXTION)
+-        break;
+-#       endif
+-        display.putRequest(NEWMODE, display.mode() == PLAYER ? STATIONS : PLAYER);
+-        break;
+-      }
+-    case EVT_ENC2BTNB: {
+-#       if defined(DUMMYDISPLAY) && !defined(USE_NEXTION)
+-        break;
+-#       endif
+-        display.putRequest(NEWMODE, display.mode() == PLAYER ? VOL : PLAYER);
+-        break;
+-      }
+-    case EVT_BTNMODE: {
+-        //config.doSleepW();
+-        display.putRequest(NEWMODE, SLEEPING);
+-        break;
+-      }
+-    default: break;
+-  }
+-}
+-
+-void onBtnLongPressStop(int id) {
+-  switch ((controlEvt_e)id) {
+-    case EVT_BTNLEFT:
+-    case EVT_BTNRIGHT:
+-    case EVT_BTNUP:
+-    case EVT_BTNDOWN: {
+-        lpId = -1;
+-        break;
+-      }
+-    case EVT_BTNMODE: {
+-        config.doSleepW();
+-        break;
+-      }
+-    default:
+-        break;
+-  }
+-}
+-
+-unsigned long lpdelay;
+-boolean checklpdelay(int m, unsigned long &tstamp) {
+-  if (millis() - tstamp > m) {
+-    tstamp = millis();
+-    return true;
+-  } else {
+-    return false;
+-  }
+-}
+-
+-void onBtnDuringLongPress(int id) {
+-  if (network.status != CONNECTED && network.status!=SDREADY) return;
+-  if (checklpdelay(BTN_LONGPRESS_LOOP_DELAY, lpdelay)) {
+-    switch ((controlEvt_e)id) {
+-      case EVT_BTNLEFT: {
+-          controlsEvent(false);
+-          break;
+-        }
+-      case EVT_BTNRIGHT: {
+-          controlsEvent(true);
+-          break;
+-        }
+-      case EVT_BTNUP:
+-      case EVT_BTNDOWN: {
+-          if (display.mode() == PLAYER) {
+-            display.putRequest(NEWMODE, STATIONS);
+-          }
+-          if (display.mode() == STATIONS) {
+-            controlsEvent(id == EVT_BTNDOWN);
+-          }
+-          break;
+-        }
+-      default:
+-          break;
+-    }
+-  }
+-}
+-
+-void controlsEvent(bool toRight, int8_t volDelta) {
+-  if (display.mode() == NUMBERS) {
+-    display.numOfNextStation = 0;
+-    display.putRequest(NEWMODE, PLAYER);
+-  }
+-  if (display.mode() != STATIONS) {
+-    #if !defined(DUMMYDISPLAY) || defined(USE_NEXTION)
+-      display.putRequest(NEWMODE, VOL);
+-    #endif
+-    if(volDelta!=0){
+-      int nv = config.store.volume+volDelta;
+-      if(nv<0) nv=0;
+-      if(nv>254) nv=254;
+-      player.setVol((uint8_t)nv);
+-    }else{
+-      player.stepVol(toRight);
+-    }
+-  }
+-  if (display.mode() == STATIONS) {
+-    display.resetQueue();
+-    int p = toRight ? display.currentPlItem + 1 : display.currentPlItem - 1;
+-    uint16_t cs = config.playlistLength();
+-    if (p < 1) p = cs;
+-    if (p > cs) p = 1;
+-    display.currentPlItem = p;
+-    display.putRequest(DRAWPLAYLIST, p);
+-  }
+-}
+-
+-void onBtnClick(int id) {
+-  bool passBnCenter = (controlEvt_e)id==EVT_BTNCENTER || (controlEvt_e)id==EVT_ENCBTNB || (controlEvt_e)id==EVT_ENC2BTNB;
+-  controlEvt_e btnid = static_cast<controlEvt_e>(id);
+-  pm.on_btn_click(btnid);
+-  if (network.status != CONNECTED && network.status!=SDREADY && (controlEvt_e)id!=EVT_BTNMODE && !passBnCenter) return;
+-  switch (btnid) {
+-    case EVT_BTNLEFT: {
+-        controlsEvent(false);
+-        break;
+-      }
+-    case EVT_BTNCENTER:
+-    case EVT_ENCBTNB:
+-    case EVT_ENC2BTNB: {
+-        if (display.mode() == NUMBERS) {
+-          display.numOfNextStation = 0;
+-          display.putRequest(NEWMODE, PLAYER);
+-        }
+-        if (display.mode() == PLAYER) {
+-          player.toggle();
+-        }
+-        if (display.mode() == SCREENSAVER || display.mode() == SCREENBLANK) {
+-          display.putRequest(NEWMODE, PLAYER);
+-          #ifdef DSP_LCD
+-            delay(200);
+-          #endif
+-        }
+-        if (display.mode() == STATIONS) {
+-          display.putRequest(NEWMODE, PLAYER);
+-          #ifdef DSP_LCD
+-            delay(200);
+-          #endif
+-          display.putRequest(CLOSEPLAYLIST, display.currentPlItem);
+-          //player.sendCommand({PR_PLAY, display.currentPlItem});
+-        }
+-        if(network.status==SOFT_AP || display.mode()==LOST){
+-          #ifdef USE_SD
+-            config.changeMode();
+-          #endif
+-        }
+-        break;
+-      }
+-    case EVT_BTNRIGHT: {
+-        controlsEvent(true);
+-        break;
+-      }
+-    case EVT_BTNUP:
+-    case EVT_BTNDOWN: {
+-        if (DSP_MODEL == DSP_DUMMY) {
+-          if (id == EVT_BTNUP) {
+-            player.next();
+-          } else {
+-            player.prev();
+-          }
+-        } else {
+-          if (display.mode() == PLAYER) {
+-            if(config.store.skipPlaylistUpDown || ENC2_BTNL!=255){
+-              if (id == EVT_BTNUP) {
+-                player.prev();
+-              } else {
+-                player.next();
+-              }
+-            }else{
+-              display.putRequest(NEWMODE, STATIONS);
+-            }
+-          }
+-          if (display.mode() == STATIONS) {
+-            controlsEvent(id == EVT_BTNDOWN);
+-          }
+-        }
+-        break;
+-      }
+-    #ifdef USE_SD
+-    case EVT_BTNMODE: {
+-      config.changeMode();
+-      break;
+-    }
+-    #endif
+-    default: break;
+-  }
+-}
+-
+-void onBtnDoubleClick(int id) {
+-  if (display.mode() == SCREENSAVER || display.mode() == SCREENBLANK) {
+-    display.putRequest(NEWMODE, PLAYER);
+-    return;
+-  }
+-  switch ((controlEvt_e)id) {
+-    case EVT_BTNLEFT: {
+-        if (display.mode() != PLAYER) return;
+-        if (network.status != CONNECTED && network.status!=SDREADY) return;
+-        player.prev();
+-        break;
+-      }
+-    case EVT_BTNCENTER:
+-    case EVT_ENCBTNB:
+-    case EVT_ENC2BTNB: {
+-        //display.putRequest(NEWMODE, display.mode() == PLAYER ? VOL : PLAYER);
+-        onBtnClick(EVT_BTNMODE);
+-        break;
+-      }
+-    case EVT_BTNRIGHT: {
+-        if (display.mode() != PLAYER) return;
+-        if (network.status != CONNECTED && network.status!=SDREADY) return;
+-        player.next();
+-        break;
+-      }
+-    default:
+-        break;
+-  }
+-}
+-void setIRTolerance(uint8_t tl){
+-  config.saveValue(&config.store.irtlp, tl);
+-#if IR_PIN!=255
+-  irrecv.setTolerance(config.store.irtlp);
+-#endif
+-}
+-void setEncAcceleration(uint16_t acc){
+-  config.saveValue(&config.store.encacc, acc);
+-#if ENC_BTNL!=255
+-  encoder.setAcceleration(config.store.encacc);
+-#endif
+-#if ENC2_BTNL!=255
+-  encoder2.setAcceleration(config.store.encacc);
+-#endif
+-}
+-void flipTS(){
+-#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
+-  touchscreen.flip();
+-#endif
+-}
++#include "Arduino.h"
++#include "options.h"
++#include "controls.h"
++#include "config.h"
++#include "player.h"
++#include "display.h"
++#include "network.h"
++#include "netserver.h"
++#include "../pluginsManager/pluginsManager.h"
++
++long encOldPosition  = 0;
++long enc2OldPosition  = 0;
++int lpId = -1;
++
++#if DSP_MODEL==DSP_DUMMY
++#define DUMMYDISPLAY
++#endif
++
++#define ISPUSHBUTTONS BTN_LEFT!=255 || BTN_CENTER!=255 || BTN_RIGHT!=255 || ENC_BTNB!=255 || BTN_UP!=255 || BTN_DOWN!=255 || ENC2_BTNB!=255 || BTN_MODE!=255
++#if ISPUSHBUTTONS
++#include "../OneButton/OneButton.h"
++OneButton button[] {{BTN_LEFT, true, BTN_INTERNALPULLUP}, {BTN_CENTER, true, BTN_INTERNALPULLUP}, {BTN_RIGHT, true, BTN_INTERNALPULLUP}, {ENC_BTNB, true, ENC_INTERNALPULLUP}, {BTN_UP, true, BTN_INTERNALPULLUP}, {BTN_DOWN, true, BTN_INTERNALPULLUP}, {ENC2_BTNB, true, ENC2_INTERNALPULLUP}, {BTN_MODE, true, BTN_INTERNALPULLUP}};
++constexpr uint8_t nrOfButtons = sizeof(button) / sizeof(button[0]);
++#endif
++
++#if ENC_HALFQUARD==false
++#define ENCODER_STEPS 4
++#elif ENC_HALFQUARD==true
++#define ENCODER_STEPS 2
++#elif ENC_HALFQUARD==255
++#define ENCODER_STEPS 1
++#endif
++#if ENC2_HALFQUARD==false
++#define ENCODER2_STEPS 4
++#elif ENC2_HALFQUARD==true
++#define ENCODER2_STEPS 2
++#elif ENC2_HALFQUARD==255
++#define ENCODER2_STEPS 1
++#endif
++
++#if (ENC_BTNL!=255 && ENC_BTNR!=255) || (ENC2_BTNL!=255 && ENC2_BTNR!=255)
++  #include "../yoEncoder/yoEncoder.h"
++  #if (ENC_BTNL!=255 && ENC_BTNR!=255)
++    yoEncoder encoder = yoEncoder(ENC_BTNL, ENC_BTNR, ENCODER_STEPS, ENC_INTERNALPULLUP);
++  #endif
++  #if (ENC2_BTNL!=255 && ENC2_BTNR!=255)
++    yoEncoder encoder2 = yoEncoder(ENC2_BTNL, ENC2_BTNR, ENCODER2_STEPS, ENC2_INTERNALPULLUP);
++  #endif
++#endif
++
++#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
++  #include "touchscreen.h"
++  TouchScreen touchscreen;
++#endif
++
++#if IR_PIN!=255
++#include <assert.h>
++
++#include "../IRremoteESP8266/IRrecv.h"
++#include "../IRremoteESP8266/IRremoteESP8266.h"
++#include "../IRremoteESP8266/IRac.h"
++#include "../IRremoteESP8266/IRtext.h"
++#include "../IRremoteESP8266/IRutils.h"
++uint8_t irVolRepeat = 0;
++//const uint16_t kCaptureBufferSize = 1024;
++const uint16_t kMinUnknownSize = 12;
++#define LEGACY_TIMING_INFO false
++
++IRrecv irrecv(IR_PIN, IR_BUFSIZE, IR_TIMEOUT, true);
++decode_results irResults;
++#endif
++
++#if ENC_BTNL!=255
++void IRAM_ATTR readEncoderISR()
++{
++  if((SDC_CS==255 && display.mode()==LOST) || display.mode()==UPDATING) return;
++  encoder.readEncoder_ISR();
++}
++#endif
++#if ENC2_BTNL!=255
++void IRAM_ATTR readEncoder2ISR()
++{
++  if((SDC_CS==255 && display.mode()==LOST) || display.mode()==UPDATING) return;
++  encoder2.readEncoder_ISR();
++}
++#endif
++
++void initControls() {
++  
++#if ENC_BTNL!=255
++  encoder.begin();
++  encoder.setup(readEncoderISR);
++  /* KevFM patch: the count is only used as a difference, and a count that wraps from 254 to 0
++     made one turn jump the volume from loud to silent */
++  if (kevfm_on_turn) encoder.setBoundaries(-1000000, 1000000, false);
++  else encoder.setBoundaries(0, 254, true);
++  encoder.setAcceleration(config.store.encacc);
++#endif
++#if ENC2_BTNL!=255
++  encoder2.begin();
++  encoder2.setup(readEncoder2ISR);
++  encoder2.setBoundaries(0, 254, true);
++  encoder2.setAcceleration(config.store.encacc);
++#endif
++
++#if ISPUSHBUTTONS
++  for (int i = 0; i < nrOfButtons; i++)
++  {
++    if ((i == 0 && BTN_LEFT == 255) || (i == 1 && BTN_CENTER == 255) || (i == 2 && BTN_RIGHT == 255) || (i == 3 && ENC_BTNB == 255) || (i == 4 && BTN_UP == 255) || (i == 5 && BTN_DOWN == 255) || (i == 6 && ENC2_BTNB == 255) || (i == 7 && BTN_MODE == 255)) continue;
++    button[i].attachClick([](void* p) {
++      onBtnClick((int)p);
++    }, (void*)i);
++    button[i].attachDoubleClick([](void* p) {
++      onBtnDoubleClick((int)p);
++    }, (void*)i);
++    button[i].attachLongPressStart([](void* p) {
++      onBtnLongPressStart((int)p);
++    }, (void*)i);
++    button[i].attachLongPressStop([](void* p) {
++      onBtnLongPressStop((int)p);
++    }, (void*)i);
++    button[i].setClickTicks(BTN_CLICK_TICKS);
++    button[i].setPressTicks(BTN_PRESS_TICKS);
++  }
++#endif
++#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
++  touchscreen.init(display.width(), display.height());
++#endif
++#if IR_PIN!=255
++  pinMode(IR_PIN, INPUT);
++  assert(irutils::lowLevelSanityCheck() == 0);
++#if DECODE_HASH
++  irrecv.setUnknownThreshold(kMinUnknownSize);
++#endif  // DECODE_HASH
++  irrecv.setTolerance(config.store.irtlp);
++  irrecv.enableIRIn();
++#endif // IR_PIN!=255
++}
++
++void loopControls() {
++  if(display.mode()==UPDATING || display.mode()==SDCHANGE) return;
++  if(SDC_CS==255 && display.mode()==LOST) return;
++  if(ctrls_on_loop) ctrls_on_loop();
++#if ENC_BTNL!=255
++  encoder1Loop();
++#endif
++#if ENC2_BTNL!=255
++  encoder2Loop();
++#endif
++#if ISPUSHBUTTONS
++  for (unsigned i = 0; i < nrOfButtons; i++)
++  {
++    if ((i == 0 && BTN_LEFT == 255) || (i == 1 && BTN_CENTER == 255) || (i == 2 && BTN_RIGHT == 255) || (i == 3 && ENC_BTNB == 255) || (i == 4 && BTN_UP == 255) || (i == 5 && BTN_DOWN == 255) || (i == 6 && ENC2_BTNB == 255)) continue;
++    button[i].tick();
++    if (lpId >= 0) {
++      if (DSP_MODEL == DSP_DUMMY && (lpId == 4 || lpId == 5)) continue;
++      onBtnDuringLongPress(lpId);
++    }
++  }
++#endif
++#if IR_PIN!=255
++  irLoop();
++#endif
++#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
++  if (network.status == CONNECTED || network.status==SDREADY) touchscreen.loop();
++#endif
++}
++#if ENC_BTNL!=255 || ENC2_BTNL!=255
++void encodersLoop(yoEncoder *enc, bool first){
++  if (network.status != CONNECTED && network.status!=SDREADY) return;
++  if(display.mode()==LOST) return;
++  int8_t encoderDelta = enc->encoderChanged();
++  if (encoderDelta!=0)
++  {
++    uint8_t encBtnState = digitalRead(first?ENC_BTNB:ENC2_BTNB);
++    if (kevfm_on_turn) kevfm_on_turn(encoderDelta);   /* KevFM patch */
++#   if defined(DUMMYDISPLAY) && !defined(USE_NEXTION)
++    /* KevFM patch: one station only, so turning with the knob held is still volume
++       (upstream: next/prev station) */
++    if (!kevfm_on_turn) first = first?(first && encBtnState):(!encBtnState);
++    if(first){
++      /* KevFM patch: each click moves "volume step" (Settings page; yoRadio ignored it here) */
++      int nv = config.store.volume + encoderDelta * (kevfm_on_turn && config.store.volsteps > 0 ? config.store.volsteps : 1);
++      if(nv<0) nv=0;
++      if(nv>254) nv=254;
++      player.setVol((uint8_t)nv);  
++    }else{
++      if(encoderDelta > 0) player.next(); else player.prev();
++    }
++#   else
++    if(first){
++      controlsEvent(encoderDelta > 0, encoderDelta);
++    }else{
++      if (encBtnState == HIGH && display.mode() == PLAYER) {
++        if(config.store.skipPlaylistUpDown){
++          if(encoderDelta > 0) player.next(); else player.prev();
++          return;
++        }
++        display.putRequest(NEWMODE, STATIONS);
++        while(display.mode() != STATIONS) {delay(10);}
++      }
++      controlsEvent(encoderDelta > 0, encoderDelta);
++    }
++#   endif
++  }
++}
++#endif
++
++#if ENC_BTNL!=255
++void encoder1Loop() {
++  encodersLoop(&encoder, true);
++}
++#endif
++
++#if ENC2_BTNL!=255
++void encoder2Loop() {
++  encodersLoop(&encoder2, false);
++}
++#endif
++
++#if IR_PIN!=255
++void irBlink() {
++  if(REAL_LEDBUILTIN==255) return;
++  if (player.status() == STOPPED) {
++    for (uint8_t i = 0; i < 7; i++) {
++      digitalWrite(REAL_LEDBUILTIN, !digitalRead(REAL_LEDBUILTIN));
++      delay(100);
++    }
++  }
++}
++
++void irNumber(uint8_t num) {
++  uint16_t s;
++  if (display.numOfNextStation == 0 && num == 0) return;
++  display.putRequest(NEWMODE, NUMBERS);
++  if (display.numOfNextStation > UINT16_MAX / 10) return;
++  s = display.numOfNextStation * 10 + num;
++  if (s > config.playlistLength()) return;
++  display.numOfNextStation = s;
++  display.putRequest(NEXTSTATION, s);
++}
++
++void irLoop() {
++  if (irrecv.decode(&irResults)) {
++    if(irResults.value<256) return;
++    if (netserver.irRecordEnable) {
++      Serial.print(resultToHumanReadableBasic(&irResults));
++      Serial.println("--------------------------");
++      config.ircodes.irVals[config.irindex][config.irchck]=irResults.value;
++      netserver.irToWs(typeToString(irResults.decode_type, irResults.repeat).c_str(), irResults.value);
++      return;
++    }
++    if (!irResults.repeat/* && irResults.command!=0*/) {
++      irVolRepeat = 0;
++    }
++    switch (irVolRepeat) {
++      case 1: {
++          controlsEvent(display.mode() == STATIONS ? false : true);
++          break;
++        }
++      case 2: {
++          controlsEvent(display.mode() == STATIONS ? true : false);
++          break;
++        }
++    }
++    for(int target=0; target<17; target++){
++      for(int j=0; j<3; j++){
++        if(config.ircodes.irVals[target][j]==irResults.value){
++          if (network.status != CONNECTED && network.status!=SDREADY && target!=IR_AST) return;
++          if(target!=IR_AST && display.mode()==LOST) return;
++          if (display.mode() == SCREENSAVER || display.mode() == SCREENBLANK) {
++            display.putRequest(NEWMODE, PLAYER);
++            return;
++          }
++          switch (target){
++            case IR_PLAY: {
++                irBlink();
++                if (display.mode() == NUMBERS) {
++                  display.putRequest(NEWMODE, PLAYER);
++                  player.sendCommand({PR_PLAY, display.numOfNextStation});
++                  display.numOfNextStation = 0;
++                  break;
++                }
++                onBtnClick(1);
++                break;
++              }
++            case IR_PREV: {
++                player.prev();
++                break;
++              }
++            case IR_NEXT: {
++                player.next();
++                break;
++              }
++            case IR_UP: {
++                controlsEvent(display.mode() == STATIONS ? false : true);
++                irVolRepeat = 1;
++                break;
++              }
++            case IR_DOWN: {
++                controlsEvent(display.mode() == STATIONS ? true : false);
++                irVolRepeat = 2;
++                break;
++              }
++            case IR_HASH: {
++                if (display.mode() == NUMBERS) {
++                  display.putRequest(NEWMODE, PLAYER);
++                  display.numOfNextStation = 0;
++                  break;
++                }
++                display.putRequest(NEWMODE, display.mode() == PLAYER ? STATIONS : PLAYER);
++                break;
++              }
++            case IR_0: {
++                irNumber(0);
++                break;
++              }
++            case IR_1: {
++                irNumber(1);
++                break;
++              }
++            case IR_2: {
++                irNumber(2);
++                break;
++              }
++            case IR_3: {
++                irNumber(3);
++                break;
++              }
++            case IR_4: {
++                irNumber(4);
++                break;
++              }
++            case IR_5: {
++                irNumber(5);
++                break;
++              }
++            case IR_6: {
++                irNumber(6);
++                break;
++              }
++            case IR_7: {
++                irNumber(7);
++                break;
++              }
++            case IR_8: {
++                irNumber(8);
++                break;
++              }
++            case IR_9: {
++                irNumber(9);
++                break;
++              }
++            case IR_AST: {
++                //ESP.restart();
++                onBtnClick(EVT_BTNMODE);
++                break;
++              }
++          } /* switch (target) */
++          target=17;
++          break;
++        } /* if(config.ircodes.irVals[target][j]==irResults.value) */
++      }   /* for(int j=0; j<3; j++) */
++    }     /* for(int target=0; target<16; target++) */
++  }       /* if (irrecv.decode(&irResults)) */
++}
++#endif // if IR_PIN!=255
++
++void onBtnLongPressStart(int id) {
++  if (kevfm_btn_event && kevfm_btn_event(id, KEVFM_BTN_LONG_START)) return;   /* KevFM patch */
++  switch ((controlEvt_e)id) {
++    case EVT_BTNLEFT:
++    case EVT_BTNRIGHT:
++    case EVT_BTNUP:
++    case EVT_BTNDOWN: {
++        lpId = id;
++        break;
++      }
++    case EVT_BTNCENTER:
++    case EVT_ENCBTNB: {
++#       if defined(DUMMYDISPLAY) && !defined(USE_NEXTION)
++        break;
++#       endif
++        display.putRequest(NEWMODE, display.mode() == PLAYER ? STATIONS : PLAYER);
++        break;
++      }
++    case EVT_ENC2BTNB: {
++#       if defined(DUMMYDISPLAY) && !defined(USE_NEXTION)
++        break;
++#       endif
++        display.putRequest(NEWMODE, display.mode() == PLAYER ? VOL : PLAYER);
++        break;
++      }
++    case EVT_BTNMODE: {
++        //config.doSleepW();
++        display.putRequest(NEWMODE, SLEEPING);
++        break;
++      }
++    default: break;
++  }
++}
++
++void onBtnLongPressStop(int id) {
++  if (kevfm_btn_event && kevfm_btn_event(id, KEVFM_BTN_LONG_STOP)) return;    /* KevFM patch */
++  switch ((controlEvt_e)id) {
++    case EVT_BTNLEFT:
++    case EVT_BTNRIGHT:
++    case EVT_BTNUP:
++    case EVT_BTNDOWN: {
++        lpId = -1;
++        break;
++      }
++    case EVT_BTNMODE: {
++        config.doSleepW();
++        break;
++      }
++    default:
++        break;
++  }
++}
++
++unsigned long lpdelay;
++boolean checklpdelay(int m, unsigned long &tstamp) {
++  if (millis() - tstamp > m) {
++    tstamp = millis();
++    return true;
++  } else {
++    return false;
++  }
++}
++
++void onBtnDuringLongPress(int id) {
++  if (network.status != CONNECTED && network.status!=SDREADY) return;
++  if (checklpdelay(BTN_LONGPRESS_LOOP_DELAY, lpdelay)) {
++    switch ((controlEvt_e)id) {
++      case EVT_BTNLEFT: {
++          controlsEvent(false);
++          break;
++        }
++      case EVT_BTNRIGHT: {
++          controlsEvent(true);
++          break;
++        }
++      case EVT_BTNUP:
++      case EVT_BTNDOWN: {
++          if (display.mode() == PLAYER) {
++            display.putRequest(NEWMODE, STATIONS);
++          }
++          if (display.mode() == STATIONS) {
++            controlsEvent(id == EVT_BTNDOWN);
++          }
++          break;
++        }
++      default:
++          break;
++    }
++  }
++}
++
++void controlsEvent(bool toRight, int8_t volDelta) {
++  if (display.mode() == NUMBERS) {
++    display.numOfNextStation = 0;
++    display.putRequest(NEWMODE, PLAYER);
++  }
++  if (display.mode() != STATIONS) {
++    #if !defined(DUMMYDISPLAY) || defined(USE_NEXTION)
++      display.putRequest(NEWMODE, VOL);
++    #endif
++    if(volDelta!=0){
++      int nv = config.store.volume+volDelta;
++      if(nv<0) nv=0;
++      if(nv>254) nv=254;
++      player.setVol((uint8_t)nv);
++    }else{
++      player.stepVol(toRight);
++    }
++  }
++  if (display.mode() == STATIONS) {
++    display.resetQueue();
++    int p = toRight ? display.currentPlItem + 1 : display.currentPlItem - 1;
++    uint16_t cs = config.playlistLength();
++    if (p < 1) p = cs;
++    if (p > cs) p = 1;
++    display.currentPlItem = p;
++    display.putRequest(DRAWPLAYLIST, p);
++  }
++}
++
++void onBtnClick(int id) {
++  if (kevfm_btn_event && kevfm_btn_event(id, KEVFM_BTN_CLICK)) return;        /* KevFM patch */
++  bool passBnCenter = (controlEvt_e)id==EVT_BTNCENTER || (controlEvt_e)id==EVT_ENCBTNB || (controlEvt_e)id==EVT_ENC2BTNB;
++  controlEvt_e btnid = static_cast<controlEvt_e>(id);
++  pm.on_btn_click(btnid);
++  if (network.status != CONNECTED && network.status!=SDREADY && (controlEvt_e)id!=EVT_BTNMODE && !passBnCenter) return;
++  switch (btnid) {
++    case EVT_BTNLEFT: {
++        controlsEvent(false);
++        break;
++      }
++    case EVT_BTNCENTER:
++    case EVT_ENCBTNB:
++    case EVT_ENC2BTNB: {
++        if (display.mode() == NUMBERS) {
++          display.numOfNextStation = 0;
++          display.putRequest(NEWMODE, PLAYER);
++        }
++        if (display.mode() == PLAYER) {
++          player.toggle();
++        }
++        if (display.mode() == SCREENSAVER || display.mode() == SCREENBLANK) {
++          display.putRequest(NEWMODE, PLAYER);
++          #ifdef DSP_LCD
++            delay(200);
++          #endif
++        }
++        if (display.mode() == STATIONS) {
++          display.putRequest(NEWMODE, PLAYER);
++          #ifdef DSP_LCD
++            delay(200);
++          #endif
++          display.putRequest(CLOSEPLAYLIST, display.currentPlItem);
++          //player.sendCommand({PR_PLAY, display.currentPlItem});
++        }
++        if(network.status==SOFT_AP || display.mode()==LOST){
++          #ifdef USE_SD
++            config.changeMode();
++          #endif
++        }
++        break;
++      }
++    case EVT_BTNRIGHT: {
++        controlsEvent(true);
++        break;
++      }
++    case EVT_BTNUP:
++    case EVT_BTNDOWN: {
++        if (DSP_MODEL == DSP_DUMMY) {
++          if (id == EVT_BTNUP) {
++            player.next();
++          } else {
++            player.prev();
++          }
++        } else {
++          if (display.mode() == PLAYER) {
++            if(config.store.skipPlaylistUpDown || ENC2_BTNL!=255){
++              if (id == EVT_BTNUP) {
++                player.prev();
++              } else {
++                player.next();
++              }
++            }else{
++              display.putRequest(NEWMODE, STATIONS);
++            }
++          }
++          if (display.mode() == STATIONS) {
++            controlsEvent(id == EVT_BTNDOWN);
++          }
++        }
++        break;
++      }
++    #ifdef USE_SD
++    case EVT_BTNMODE: {
++      config.changeMode();
++      break;
++    }
++    #endif
++    default: break;
++  }
++}
++
++void onBtnDoubleClick(int id) {
++  if (kevfm_btn_event && kevfm_btn_event(id, KEVFM_BTN_DOUBLE)) return;       /* KevFM patch */
++  if (display.mode() == SCREENSAVER || display.mode() == SCREENBLANK) {
++    display.putRequest(NEWMODE, PLAYER);
++    return;
++  }
++  switch ((controlEvt_e)id) {
++    case EVT_BTNLEFT: {
++        if (display.mode() != PLAYER) return;
++        if (network.status != CONNECTED && network.status!=SDREADY) return;
++        player.prev();
++        break;
++      }
++    case EVT_BTNCENTER:
++    case EVT_ENCBTNB:
++    case EVT_ENC2BTNB: {
++        //display.putRequest(NEWMODE, display.mode() == PLAYER ? VOL : PLAYER);
++        onBtnClick(EVT_BTNMODE);
++        break;
++      }
++    case EVT_BTNRIGHT: {
++        if (display.mode() != PLAYER) return;
++        if (network.status != CONNECTED && network.status!=SDREADY) return;
++        player.next();
++        break;
++      }
++    default:
++        break;
++  }
++}
++void setIRTolerance(uint8_t tl){
++  config.saveValue(&config.store.irtlp, tl);
++#if IR_PIN!=255
++  irrecv.setTolerance(config.store.irtlp);
++#endif
++}
++void setEncAcceleration(uint16_t acc){
++  config.saveValue(&config.store.encacc, acc);
++#if ENC_BTNL!=255
++  encoder.setAcceleration(config.store.encacc);
++#endif
++#if ENC2_BTNL!=255
++  encoder2.setAcceleration(config.store.encacc);
++#endif
++}
++void flipTS(){
++#if (TS_MODEL!=TS_MODEL_UNDEFINED) && (DSP_MODEL!=DSP_DUMMY)
++  touchscreen.flip();
++#endif
++}
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/core/controls.h yoRadio/src/core/controls.h
+--- upstream_yoradio/yoRadio/src/core/controls.h	2026-10-25 10:45:04.348938100 -0400
++++ yoRadio/src/core/controls.h	2026-10-25 10:52:45.582556100 -0400
+@@ -33,4 +33,12 @@
+ 
+ extern __attribute__((weak)) void ctrls_on_loop();
+ 
++/* ==== KevFM patch begin ====
++   Lets the KevFM plugin take a button event (click / double / long press) or see a knob turn
++   before yoRadio acts on it. Return true from kevfm_btn_event = handled, yoRadio does nothing. */
++enum : uint8_t { KEVFM_BTN_CLICK = 0, KEVFM_BTN_DOUBLE = 1, KEVFM_BTN_LONG_START = 2, KEVFM_BTN_LONG_STOP = 3 };
++extern __attribute__((weak)) bool kevfm_btn_event(int id, uint8_t kind);
++extern __attribute__((weak)) void kevfm_on_turn(int8_t delta);
++/* ==== KevFM patch end ==== */
++
+ #endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/core/netserver.cpp yoRadio/src/core/netserver.cpp
+--- upstream_yoradio/yoRadio/src/core/netserver.cpp	2026-10-25 10:45:04.351307500 -0400
++++ yoRadio/src/core/netserver.cpp	2026-10-25 17:50:06.764737800 -0400
+@@ -49,6 +49,7 @@
+ 
+ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final);
+ void handleIndex(AsyncWebServerRequest * request);
++extern __attribute__((weak)) void kevfm_web_begin(AsyncWebServer &server);   /* KevFM patch */
+ void handleNotFound(AsyncWebServerRequest * request);
+ void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
+ 
+@@ -78,6 +79,8 @@
+   nsQueue = xQueueCreate( 20, sizeof( nsRequestParams_t ) );
+   while(nsQueue==NULL){;}
+ 
++  /* ==== KevFM patch: KevFM pages and endpoints go first, so they win over yoRadio's "/" ==== */
++  if (kevfm_web_begin) kevfm_web_begin(webserver);
+   webserver.on("/", HTTP_ANY, handleIndex);
+   webserver.onNotFound(handleNotFound);
+   webserver.onFileUpload(handleUpload);
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm.cpp yoRadio/src/plugins/KevFM/kevfm.cpp
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm.cpp	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm.cpp	2026-10-29 17:10:12.097462100 -0400
+@@ -0,0 +1,601 @@
++/*
++ * KevFM gift radio plugin for yoRadio. See kevfm.h and README.md.
++ */
++#include "kevfm.h"
++#include "kevfm_station.h"
++#include "kevfm_ota.h"
++#include "kevfm_settings.h"
++#include "kevfm_version.h"
++#include "../../core/options.h"
++#include "../../core/config.h"
++#include "../../core/player.h"
++#include "../../core/network.h"
++#include "../../core/controls.h"
++#include <Preferences.h>
++#include <SPIFFS.h>
++#include "driver/gpio.h"
++#include "driver/rtc_io.h"
++#include "esp_sleep.h"
++#include "esp_mac.h"
++
++KevFM kevfm;
++
++/* ---------------------------------------------------------------- tuning */
++static const uint8_t  kSleepSteps[]       = {0, 10, 15, 30, 60};   /* minutes, 0 = off */
++static const uint32_t KEVFM_COALESCE_MS   = 1000;  /* presses closer than this become one change  */
++static const uint32_t KEVFM_LONGPRESS_MS  = 800;   /* sleep button: hold this long = "time left"  */
++static const uint32_t KEVFM_DEBOUNCE_MS   = 30;
++static const uint32_t KEVFM_TIMER_FADE_MS = 6000;  /* sleep timer reached zero: music fades down  */
++static const uint32_t KEVFM_POWER_FADE_MS = 800;   /* power button held: quick fade               */
++static const uint8_t  KEVFM_DEFAULT_VOLSTEP = 4;    /* volume per knob click, of 254 (speed-up multiplies it) */
++static const uint32_t KEVFM_POWER_IGNORE_MS = 4000; /* power button ignored this long after start-up */
++static const uint32_t KEVFM_TOUCH_GLOW_MS = 10000; /* "glow when touched": stays lit this long    */
++static const uint32_t KEVFM_FADE_IN_MS    = 300;
++static const uint32_t KEVFM_FADE_OUT_MS   = 1500;
++static const uint32_t KEVFM_BREATH_MS     = 6000;  /* one breath while the sleep timer runs       */
++static const float    KEVFM_LED_MAX       = 0.60f; /* brightest glow, fraction of full PWM        */
++static const float    KEVFM_BREATH_MIN    = 0.08f;
++static const uint32_t KEVFM_REPLAY_SECS   = 15;    /* stream stopped this long -> play again       */
++static const uint8_t  KEVFM_LED_BITS      = 12;
++static const uint32_t KEVFM_LED_FREQ      = 5000;
++
++static const char* const kClipFile[] = {           /* /clips/<name>.mp3, same order as kevfmClip_e */
++  "sleep_10", "sleep_15", "sleep_30", "sleep_60", "sleep_off", "left_",
++  "light_touch", "light_on", "light_off", "goodnight", "wifi_setup", "station_off"
++};
++static const uint32_t KEVFM_CLIP_MAX_MS    = 10000; /* a clip that hasn't ended by then is stopped */
++static const uint8_t  KEVFM_SETUP_CLIP_VOL = 60;    /* "I need Wi-Fi" is at least this loud (of 254) */
++
++static inline bool reached(uint32_t now, uint32_t when) { return (int32_t)(now - when) >= 0; }
++
++/* ---------------------------------------------------------------- earliest boot
++   Runs at the end of initArduino(), before setup() and before yoRadio reads any button.
++   The software grounds must be LOW before the encoder / sleep button / LED are used.  */
++extern "C" void initVariant(void) {
++  gpio_deep_sleep_hold_dis();                     /* release the amp-off hold from deep sleep */
++  gpio_hold_dis((gpio_num_t)KEVFM_PIN_AMP_SD);
++  pinMode(KEVFM_PIN_SW_GND_SLEEPBTN, OUTPUT); digitalWrite(KEVFM_PIN_SW_GND_SLEEPBTN, LOW);
++  pinMode(KEVFM_PIN_SW_GND_LED,      OUTPUT); digitalWrite(KEVFM_PIN_SW_GND_LED,      LOW);
++  pinMode(KEVFM_PIN_SW_GND_ENCODER,  OUTPUT); digitalWrite(KEVFM_PIN_SW_GND_ENCODER,  LOW);
++  pinMode(KEVFM_PIN_AMP_SD, INPUT);               /* amp on, (L+R)/2 via the board's divider */
++  pinMode(KEVFM_PIN_LED, OUTPUT); digitalWrite(KEVFM_PIN_LED, LOW);
++  pinMode(KEVFM_PIN_SLEEPBTN, INPUT_PULLUP);
++  rtc_gpio_deinit((gpio_num_t)KEVFM_PIN_POWER);   /* wake pin back to a normal GPIO */
++  /* yoRadio's OneButton objects set these pull-ups in their global constructors, before
++     initArduino() resets the pins, so they are lost. Without them an idle power button reads
++     as held. Set them again here. */
++  pinMode(KEVFM_PIN_POWER, INPUT_PULLUP);
++  pinMode(ENC_BTNB, INPUT_PULLUP);
++  /* Register here, not in the constructor: global constructors run in link order, and if
++     ours runs before pm's, pm's std::vector constructor wipes the registration. All global
++     constructors have finished by the time initVariant() runs. */
++  kevfm.registerNow();
++}
++
++/* ---------------------------------------------------------------- setup hotspot name */
++const char *kevfm_ap_ssid() {
++  static char name[20] = "";
++  if (!name[0]) {
++    uint8_t mac[6] = {0};
++    esp_read_mac(mac, ESP_MAC_WIFI_STA);
++    snprintf(name, sizeof(name), "KevFM-Radio-%02X%02X", mac[4], mac[5]);
++  }
++  return name;
++}
++
++/* ---------------------------------------------------------------- hooks */
++void ctrls_on_loop() { kevfm.loop(); }                                    /* controls.cpp */
++bool kevfm_btn_event(int id, uint8_t kind) { return kevfm.btnEvent(id, kind); } /* KevFM patch */
++void kevfm_on_turn(int8_t delta) { kevfm.onTurn(); }                      /* KevFM patch */
++
++KevFM::KevFM() {}
++
++void KevFM::registerNow() {
++  for (size_t i = 0; i < pm.count(); i++) if (pm.get(i) == this) return;
++  registerPlugin();
++}
++
++void KevFM::on_setup() {
++  Preferences p;
++  if (p.begin("kevfm", true)) {
++    uint8_t m = p.getUChar("light", LIGHT_TOUCHED);
++    _lightMode = m <= LIGHT_OFF ? (kevfmLight_e)m : LIGHT_TOUCHED;
++    p.end();
++  }
++  /* The knob's step defaults to 4 of 254 (about 1.6 % a click; yoRadio's 1 needed a dozen turns
++     from silent to full). Once per radio, and again after Factory settings (which clears this). */
++  if (p.begin("kevfm", true)) {
++    _setDefaultStep = !p.getBool("volstep2", false); /* config isn't loaded yet: done in loop() */
++    p.end();
++  }
++  ledcAttach(KEVFM_PIN_LED, KEVFM_LED_FREQ, KEVFM_LED_BITS);
++  ledcWrite(KEVFM_PIN_LED, 0);
++  Serial.printf("##[KevFM]#\tKevFM radio %s, light mode %d, station %s\n", KEVFM_VERSION, _lightMode, KEVFM_STREAM_URL);
++  _touch();                                       /* glow at power-on, like the original GuSi */
++}
++
++void KevFM::on_connect() { _ensureStation(); kevfmFixDefaultName(); }
++
++void KevFM::on_end_setup() {
++  /* KevFM always plays when awake. yoRadio already sent PLAY if smartstart==1. */
++  if (network.status == CONNECTED && config.store.smartstart != 1) {
++    player.sendCommand({PR_PLAY, 1});
++  }
++}
++
++/* The radio has exactly one station. Rewrite the list at every boot if it differs, so the
++   web page's playlist editor can't leave the radio on something else. */
++void KevFM::_ensureStation() {
++  if (config.getMode() != PM_WEB) return;
++  char want[BUFLEN * 2];
++  snprintf(want, sizeof(want), "%s\t%s\t0", KEVFM_STATION_NAME, KEVFM_STREAM_URL);
++  String have;
++  File f = SPIFFS.open(PLAYLIST_PATH, "r");
++  if (f) { have = f.readString(); f.close(); }
++  have.trim();
++  if (have == want) return;
++  f = SPIFFS.open(PLAYLIST_PATH, "w");
++  if (!f) { Serial.println("##[KevFM]#\tcould not write playlist"); return; }
++  f.println(want);
++  f.close();
++  SPIFFS.remove(INDEX_PATH);                       /* yoRadio re-indexes it in initPlaylist() */
++  if (config.store.lastStation != 1) config.saveValue(&config.store.lastStation, (uint16_t)1);
++  Serial.println("##[KevFM]#\tstation list set to KevFM");
++}
++
++/* 1 Hz, main loop (TimeKeeper::loop1) */
++void KevFM::on_ticker() {
++  /* keep playing: if the stream dropped (server restart, network blip), start it again.
++     The wait doubles after each failed try (15 s, 30 s, 1 min, 2 min max) so a station that
++     is off the air for hours isn't hammered; a minute of playing resets it. */
++  static uint16_t replayWait = KEVFM_REPLAY_SECS;
++  static uint16_t playingSecs = 0;
++  if (network.status == CONNECTED && !_fading && !_clipPlaying && !kevfmOtaBusy() && player.status() == STOPPED) {
++    playingSecs = 0;
++    if (++_stoppedSecs >= replayWait) {
++      _stoppedSecs = 0;
++      replayWait = replayWait < 60 ? replayWait * 2 : 120;
++      if (++_failedTries == 2 && !_stationOffSaid) {
++        /* the station has been unreachable for ~45 s: say so once, instead of this retry */
++        _stationOffSaid = true;
++        _say(CLIP_STATION_OFF);
++      } else {
++        Serial.printf("##[KevFM]#\tstream stopped, playing again (next wait %u s)\n", replayWait);
++        player.sendCommand({PR_PLAY, 1});
++      }
++    }
++  } else {
++    _stoppedSecs = 0;
++    if (player.status() == PLAYING && ++playingSecs >= 60) {
++      replayWait = KEVFM_REPLAY_SECS; _failedTries = 0; _stationOffSaid = false;
++    }
++  }
++  /* setup hotspot (no Wi-Fi): say so a few seconds after it starts */
++  if (network.status == SOFT_AP) { if (++_apSecs == 5) _say(CLIP_WIFI_SETUP); } else _apSecs = 0;
++  /* the sleep timer must still put the radio to sleep if yoRadio has paused loopControls
++     (e.g. while the network is lost) */
++  if (_timerRunning() && reached(millis(), _timerEndMs + 2 * KEVFM_TIMER_FADE_MS)) {
++    Serial.println("##[KevFM]#\tsleep timer overdue, sleeping now");
++    _deepSleepNow();
++  }
++}
++
++/* every main-loop pass (ctrls_on_loop) */
++void KevFM::loop() {
++  if (_setDefaultStep) {
++    _setDefaultStep = false;
++    config.saveValue(&config.store.volsteps, (uint8_t)KEVFM_DEFAULT_VOLSTEP);
++    Preferences p;                                  /* marked done only after the step is saved */
++    if (p.begin("kevfm", false)) { p.putBool("volstep2", true); p.end(); }
++    Serial.printf("##[KevFM]#\tknob step set to %u\n", KEVFM_DEFAULT_VOLSTEP);
++  }
++  _clipLoop();
++  _seqLoop();
++  _webLoop();
++  _sleepBtnLoop();
++  _comboLoop();
++  _timerLoop();
++  _fadeLoop();
++  _ledLoop();
++}
++
++/* ---------------------------------------------------------------- touches */
++void KevFM::_touch() {
++  _lastTouchMs = millis();
++}
++
++void KevFM::onTurn() {
++  _lastTurnMs = millis();
++  _touch();
++  if (_fading && _fadeCancelable) _cancelFade();          /* turning the knob cancels a timer fade */
++  if (_clipPlaying && _clipSleepAfter) { _clipSleepAfter = false; _clipResume = true; }   /* ...or the goodnight */
++}
++
++/* Called by the KevFM patch in controls.cpp before yoRadio handles a button.
++   Return true = KevFM handled it, yoRadio does nothing. */
++bool KevFM::btnEvent(int id, uint8_t kind) {
++  _touch();
++  switch ((controlEvt_e)id) {
++    case EVT_ENCBTNB:                               /* knob press: light mode (not play/pause) */
++      if (kind == KEVFM_BTN_CLICK || kind == KEVFM_BTN_DOUBLE) {
++        if (millis() - _lastTurnMs < 700) return true;   /* pressed while turning: ignore */
++        _cycleLight();
++        if (kind == KEVFM_BTN_DOUBLE) _cycleLight();
++      }
++      return true;
++    case EVT_BTNMODE:                               /* power button: a tap (or a hold) switches off */
++      /* The tap that woke the radio may still be "down" while it starts up: ignore the
++         power button for the first few seconds, or it would go straight back to sleep. */
++      if (millis() < KEVFM_POWER_IGNORE_MS) return true;
++      /* power + sleep together = "say the IP address" (_comboLoop): not a power press */
++      if (_comboSince || digitalRead(KEVFM_PIN_SLEEPBTN) == LOW || millis() - _comboEndMs < 1500) return true;
++      if (kind == KEVFM_BTN_CLICK || kind == KEVFM_BTN_DOUBLE) {
++        Serial.println("##[KevFM]#\tpower button tapped: going to sleep");
++        _startFadeToSleep(KEVFM_POWER_FADE_MS, false);   /* _fadeLoop sleeps once faded */
++      } else if (kind == KEVFM_BTN_LONG_START) {
++        _powerHeld = true;
++        Serial.println("##[KevFM]#\tpower button: going to sleep");
++        _startFadeToSleep(KEVFM_POWER_FADE_MS, false);
++      } else if (kind == KEVFM_BTN_LONG_STOP) {
++        _powerHeld = false;                         /* _fadeLoop sleeps once released + faded */
++      }
++      return true;
++    default:
++      return false;
++  }
++}
++
++/* ---------------------------------------------------------------- sleep timer button */
++void KevFM::_sleepBtnLoop() {
++  uint32_t now = millis();
++  bool raw = digitalRead(KEVFM_PIN_SLEEPBTN) == LOW;
++  if (raw != _sbRaw) { _sbRaw = raw; _sbChangeMs = now; }
++  if (now - _sbChangeMs < KEVFM_DEBOUNCE_MS) return;
++  if (raw && !_sbDown) {                            /* pressed */
++    _sbDown = true; _sbLongDone = false; _sbDownMs = now;
++    _touch();
++  } else if (raw && _sbDown && !_sbLongDone && now - _sbDownMs >= KEVFM_LONGPRESS_MS &&
++             digitalRead(KEVFM_PIN_POWER) == HIGH) {   /* power + sleep is the IP combination */
++    _sbLongDone = true;
++    _sleepBtnLong();
++  } else if (!raw && _sbDown) {                     /* released */
++    _sbDown = false;
++    if (!_sbLongDone) _sleepBtnShort();
++  }
++}
++
++void KevFM::_sleepBtnShort() {
++  uint32_t now = millis();
++  if (_fading && _fadeCancelable) _cancelFade();    /* a press during the timer fade keeps the radio on */
++  if (_clipPlaying && _clipSleepAfter) { _clipSleepAfter = false; _clipResume = true; }
++  _timerIdx = (_timerIdx + 1) % sizeof(kSleepSteps);
++  if (_timerIdx) _timerEndMs = now + (uint32_t)kSleepSteps[_timerIdx] * 60000UL;
++  _coalesceUntil = now + KEVFM_COALESCE_MS;          /* announce only the final setting */
++  _blinkLeft = 0; _blinkOn = false;                  /* stop an older announcement */
++  Serial.printf("##[KevFM]#\tsleep timer -> %u min\n", kSleepSteps[_timerIdx]);
++}
++
++void KevFM::_sleepBtnLong() {
++  _coalesceUntil = 0;
++  if (!_timerRunning()) { _say(CLIP_SLEEP_OFF); return; }
++  uint32_t left = _timerEndMs - millis();
++  if ((int32_t)left < 0) left = 0;
++  uint16_t five = (uint16_t)((left + 299999UL) / 300000UL) * 5;   /* "about": rounded up to 5 minutes */
++  _say(CLIP_TIME_LEFT, left < 60000UL ? 0 : (five > 60 ? 60 : five));
++}
++
++void KevFM::_timerLoop() {
++  uint32_t now = millis();
++  if (_coalesceUntil && reached(now, _coalesceUntil)) {
++    _coalesceUntil = 0;
++    static const kevfmClip_e clips[] = {CLIP_SLEEP_OFF, CLIP_SLEEP_10, CLIP_SLEEP_15, CLIP_SLEEP_30, CLIP_SLEEP_60};
++    _say(clips[_timerIdx]);
++  }
++  if (_timerRunning() && !_fading && reached(now, _timerEndMs)) {
++    _timerIdx = 0;
++    Serial.println("##[KevFM]#\tsleep timer reached zero");
++    _startFadeToSleep(KEVFM_TIMER_FADE_MS, true);
++  }
++}
++
++/* ---------------------------------------------------------------- fade, amp off, deep sleep */
++void KevFM::_startFadeToSleep(uint32_t fadeMs, bool cancelable) {
++  if (_fading) {                                    /* power button during a timer fade: finish faster */
++    _fadeCancelable = _fadeCancelable && cancelable;
++    if (fadeMs < _fadeMs) _fadeMs = fadeMs;
++    return;
++  }
++  _fading = true;
++  _fadeCancelable = cancelable;
++  _fadeStartMs = millis();
++  _fadeMs = fadeMs;
++  _fadeFromVol = player.getVolume();
++}
++
++void KevFM::_cancelFade() {
++  _fading = false;
++  player.setVolume(_fadeFromVol);
++  Serial.println("##[KevFM]#\tsleep fade cancelled");
++}
++
++void KevFM::_fadeLoop() {
++  if (!_fading) return;
++  uint32_t el = millis() - _fadeStartMs;
++  if (el < _fadeMs) {
++    player.setVolume((uint8_t)((uint32_t)_fadeFromVol * (_fadeMs - el) / _fadeMs));  /* not saved */
++    return;
++  }
++  player.setVolume(0);
++  if (_powerHeld || digitalRead(KEVFM_PIN_POWER) == LOW) return;   /* wait for release, or it wakes at once */
++  if (_fadeCancelable) {                            /* the sleep timer (not the power button): say goodnight first */
++    _fading = false;
++    if (_playClip(kClipFile[CLIP_GOODNIGHT], true)) return;   /* _clipLoop sleeps when it ends */
++  }
++  _deepSleepNow();
++}
++
++void KevFM::_deepSleepNow() {
++  Serial.println("##[KevFM]#\tamp off, deep sleep (power button wakes)");
++  player.setVolume(0);
++  ledcWrite(KEVFM_PIN_LED, 0);
++  /* amp SD LOW = shutdown, no hiss. GPIO21 is not an RTC pin, so hold it as a digital pad. */
++  pinMode(KEVFM_PIN_AMP_SD, OUTPUT);
++  digitalWrite(KEVFM_PIN_AMP_SD, LOW);
++  gpio_hold_en((gpio_num_t)KEVFM_PIN_AMP_SD);
++  gpio_deep_sleep_hold_en();
++  /* wake on the power button (to real GND); keep its pull-up alive while asleep */
++  esp_sleep_enable_ext0_wakeup((gpio_num_t)KEVFM_PIN_POWER, 0);
++  rtc_gpio_pullup_en((gpio_num_t)KEVFM_PIN_POWER);
++  rtc_gpio_pulldown_dis((gpio_num_t)KEVFM_PIN_POWER);
++  Serial.flush();
++  esp_deep_sleep_start();
++}
++
++/* ---------------------------------------------------------------- spoken clips
++   A clip stops the stream, plays /clips/<name>.mp3 from the file storage through the same
++   audio path, then starts the stream again (a few seconds to reconnect). A newer clip
++   replaces one still playing. yoRadio's end-of-file handler would jump to the "next track";
++   the KevFM patch in audiohandlers.h hands the end of a clip back here instead. */
++bool kevfm_clip_eof() { return kevfm.clipBusy(); }
++
++bool KevFM::_playClip(const char *name, bool sleepAfter) {
++  if (kevfmOtaBusy()) return false;
++  char path[32];
++  snprintf(path, sizeof(path), "/clips/%s.mp3", name);
++  if (!SPIFFS.exists(path)) { Serial.printf("##[KevFM]#\tno clip %s (light only)\n", path); return false; }
++  if (_clipPlaying) {
++    player.stopSong();                              /* replace the clip still playing */
++  } else {
++    _clipResume = player.status() == PLAYING;       /* stream was on (or connecting): back on afterwards */
++  }
++  if (player.status() == PLAYING) { player.sendCommand({PR_STOP, 0}); player.loop(); }
++  uint8_t vol = player.volToI2S(config.store.volume);
++  if (sleepAfter) vol = _fadeFromVol;               /* the music was just faded to 0: goodnight at its old level */
++  if (network.status == SOFT_AP && vol < KEVFM_SETUP_CLIP_VOL) vol = KEVFM_SETUP_CLIP_VOL;
++  player.setVolume(vol);
++  if (!player.connecttoFS(SPIFFS, path)) {
++    Serial.printf("##[KevFM]#\tclip %s would not play\n", path);
++    if (_clipResume) player.sendCommand({PR_PLAY, 1});
++    _clipResume = false;
++    return false;
++  }
++  _clipPlaying = true;
++  _clipSleepAfter = sleepAfter;
++  _clipStartMs = millis();
++  return true;
++}
++
++/* ---------------------------------------------------------------- IP address, spoken
++   Hold the power and sleep buttons together for 1.5 s: the radio says its address digit by
++   digit ("one nine two dot one six eight dot ..."), twice, so it can be found for an update
++   (http://<address>/firmware). Not on Wi-Fi: "I need Wi-Fi". */
++void KevFM::_comboLoop() {
++  uint32_t now = millis();
++  bool sleepDown = digitalRead(KEVFM_PIN_SLEEPBTN) == LOW, powerDown = digitalRead(KEVFM_PIN_POWER) == LOW;
++  if (sleepDown && powerDown) {
++    if (!_comboSince) {
++      _comboSince = now;
++      if (_fading && _powerHeld) {                  /* power pressed first started a fade: undo it */
++        _powerHeld = false;
++        _cancelFade();
++      }
++    }
++    _sbLongDone = true;                             /* the sleep button's own press doesn't count */
++    _coalesceUntil = 0;
++    if (!_comboDone && now - _comboSince >= 1500) { _comboDone = true; _touch(); _speakIp(); }
++  } else if (!sleepDown && !powerDown && _comboSince) {
++    _comboSince = 0;
++    _comboDone = false;
++    _comboEndMs = now;
++  }
++}
++
++void KevFM::_speakIp() {
++  if (network.status != CONNECTED) { _say(CLIP_WIFI_SETUP); return; }
++  String ip = WiFi.localIP().toString();
++  Serial.printf("##[KevFM]#\tsaying the address %s\n", ip.c_str());
++  _seqLen = 0;
++  for (uint8_t round = 0; round < 2; round++) {
++    size_t from = 0;
++    if (ip.startsWith("192.168.") && SPIFFS.exists("/clips/n192.mp3") && SPIFFS.exists("/clips/n168.mp3")) {
++      /* most home networks: "one nine two" dot "one six eight" dot, as phrases */
++      strlcpy(_seq[_seqLen++], "n192", sizeof(_seq[0]));
++      strlcpy(_seq[_seqLen++], "dot", sizeof(_seq[0]));
++      strlcpy(_seq[_seqLen++], "n168", sizeof(_seq[0]));
++      strlcpy(_seq[_seqLen++], "dot", sizeof(_seq[0]));
++      from = 8;
++    }
++    for (size_t i = from; i < ip.length() && _seqLen < SEQ_MAX - 1; i++) {
++      char c = ip[i];
++      if (c >= '0' && c <= '9') snprintf(_seq[_seqLen++], sizeof(_seq[0]), "digit_%c", c);
++      else if (c == '.') strlcpy(_seq[_seqLen++], "dot", sizeof(_seq[0]));
++    }
++    if (round == 0 && _seqLen < SEQ_MAX) strlcpy(_seq[_seqLen++], "pause", sizeof(_seq[0]));
++  }
++  _seqResume = player.status() == PLAYING || (_clipPlaying && _clipResume);
++  if (_clipPlaying) { player.stopSong(); _clipPlaying = false; _clipResume = false; _clipSleepAfter = false; }
++  if (player.status() == PLAYING) { player.sendCommand({PR_STOP, 0}); player.loop(); }
++  _seqPos = 0;
++  _seqPauseUntil = 0;
++  _seqActive = true;
++}
++
++void KevFM::_seqLoop() {
++  if (!_seqActive || _clipPlaying) return;
++  uint32_t now = millis();
++  if (_seqPauseUntil) { if (!reached(now, _seqPauseUntil)) return; _seqPauseUntil = 0; }
++  if (_seqPos >= _seqLen) {                         /* done: music back on if it was on */
++    _seqActive = false;
++    if (_seqResume) player.sendCommand({PR_PLAY, 1});
++    return;
++  }
++  const char *t = _seq[_seqPos++];
++  if (!strcmp(t, "pause")) { _seqPauseUntil = now + 1200; return; }
++  if (_playClip(t)) _clipResume = false;            /* the sequence restarts the stream at the end */
++}
++
++/* For firmware updates (main loop): play /clips/<name>.mp3 to its end and return; the stream
++   stays stopped afterwards (the update stops it anyway, or restarts it itself). */
++void KevFM::speakNow(const char *name) {
++  Serial.printf("##[KevFM]#\tsay: %s\n", name);
++  if (!_playClip(name)) return;
++  _clipResume = false;
++  uint32_t start = millis();
++  while (_clipPlaying && millis() - start < KEVFM_CLIP_MAX_MS + 500) {
++    player.loop();                                  /* runs the audio (Audio::loop) */
++    _clipLoop();
++    delay(1);
++  }
++}
++
++void KevFM::_clipLoop() {
++  if (!_clipPlaying) return;
++  /* yoRadio only runs the audio loop while connected; in setup-hotspot mode run it here */
++  if (network.status != CONNECTED && network.status != SDREADY) player.Audio::loop();
++  uint32_t el = millis() - _clipStartMs;
++  if (el < 200 || (player.isRunning() && el < KEVFM_CLIP_MAX_MS)) return;
++  bool cut = player.isRunning();
++  if (cut) player.stopSong();
++  _clipPlaying = false;
++  Serial.printf("##[KevFM]#\tclip %s after %u ms\n", cut ? "STOPPED (too long)" : "ended", (unsigned)el);
++  if (_clipSleepAfter) { _clipSleepAfter = false; _deepSleepNow(); return; }
++  if (_clipResume) player.sendCommand({PR_PLAY, 1});
++  _clipResume = false;
++}
++
++/* ---------------------------------------------------------------- status light */
++void KevFM::_cycleLight() {
++  _setLight((kevfmLight_e)((_lightMode + 1) % 3));
++}
++
++void KevFM::_setLight(kevfmLight_e mode) {
++  _lightMode = mode;
++  Preferences p;
++  if (p.begin("kevfm", false)) { p.putUChar("light", _lightMode); p.end(); }
++  static const kevfmClip_e clips[] = {CLIP_LIGHT_TOUCHED, CLIP_LIGHT_ON, CLIP_LIGHT_OFF};
++  _say(clips[_lightMode]);
++}
++
++/* ---------------------------------------------------------------- web page requests */
++uint8_t KevFM::kSleepMinutes(uint8_t idx) { return idx < sizeof(kSleepSteps) ? kSleepSteps[idx] : 0; }
++
++uint32_t KevFM::sleepSecondsLeft() const {
++  if (!_timerIdx) return 0;
++  int32_t left = (int32_t)(_timerEndMs - millis());
++  return left > 0 ? (uint32_t)(left + 999) / 1000 : 0;
++}
++
++void KevFM::_setSleep(uint8_t minutes) {
++  for (uint8_t i = 0; i < sizeof(kSleepSteps); i++) {
++    if (kSleepSteps[i] != minutes) continue;
++    if (_fading && _fadeCancelable) _cancelFade();
++    _timerIdx = i;
++    if (i) _timerEndMs = millis() + (uint32_t)minutes * 60000UL;
++    _coalesceUntil = 0;
++    static const kevfmClip_e clips[] = {CLIP_SLEEP_OFF, CLIP_SLEEP_10, CLIP_SLEEP_15, CLIP_SLEEP_30, CLIP_SLEEP_60};
++    _say(clips[i]);                                  /* the radio confirms, as for the button */
++    Serial.printf("##[KevFM]#\tsleep timer -> %u min (web)\n", minutes);
++    return;
++  }
++}
++
++void KevFM::_webLoop() {
++  int8_t v = webSleep;
++  if (v >= 0) { webSleep = -1; _setSleep((uint8_t)v); _touch(); }
++  v = webLight;
++  if (v >= 0 && v <= LIGHT_OFF) { webLight = -1; _setLight((kevfmLight_e)v); _touch(); }
++  if (restartAt && reached(millis(), restartAt)) {
++    Serial.println("##[KevFM]#\tWi-Fi saved, restarting");
++    config.saveValue(&config.store.lastSSID, (uint8_t)1);   /* try the network just added first */
++    delay(100);
++    ESP.restart();
++  }
++  kevfmWebLoop();
++  kevfmOtaLoop();
++  kevfmSettingsLoop();
++}
++
++/* Speak a clip and answer with the light too: 1-4 short blinks = 10/15/30/60 min, one long
++   blink = off; light mode: 1 blink = when touched, 2 = always on, long = off; time left: one
++   blink per started 10 minutes. In setup-hotspot mode every press says "I need Wi-Fi". */
++void KevFM::_say(kevfmClip_e clip, uint16_t minutes) {
++  if (network.status == SOFT_AP && clip != CLIP_WIFI_SETUP) {
++    if (millis() - _lastWifiSayMs > 6000) _say(CLIP_WIFI_SETUP);
++  } else {
++    char name[16];
++    if (clip == CLIP_TIME_LEFT) {
++      if (minutes == 0) strlcpy(name, "left_soon", sizeof(name));
++      else snprintf(name, sizeof(name), "left_%u", minutes);
++    } else {
++      strlcpy(name, kClipFile[clip], sizeof(name));
++    }
++    if (clip == CLIP_WIFI_SETUP) _lastWifiSayMs = millis();
++    Serial.printf("##[KevFM]#\tsay: %s\n", name);
++    _playClip(name);
++  }
++  if (clip == CLIP_GOODNIGHT || clip == CLIP_WIFI_SETUP || clip == CLIP_STATION_OFF) return;   /* voice only */
++  uint8_t n = 1; bool lng = false;
++  switch (clip) {
++    case CLIP_SLEEP_10: n = 1; break;
++    case CLIP_SLEEP_15: n = 2; break;
++    case CLIP_SLEEP_30: n = 3; break;
++    case CLIP_SLEEP_60: n = 4; break;
++    case CLIP_TIME_LEFT: n = (minutes + 9) / 10; if (n < 1) n = 1; break;
++    case CLIP_LIGHT_TOUCHED: n = 1; break;
++    case CLIP_LIGHT_ON: n = 2; break;
++    case CLIP_SLEEP_OFF:
++    case CLIP_LIGHT_OFF: n = 1; lng = true; break;
++    default: break;
++  }
++  _blinkLeft = n; _blinkLong = lng; _blinkOn = false;
++  _blinkNextMs = millis() + 300;                    /* short dark gap so the blinks stand out */
++}
++
++void KevFM::_ledLoop() {
++  uint32_t now = millis();
++  uint32_t dt = now - _lastLedMs;
++  if (dt < 5) return;
++  _lastLedMs = now;
++  float target;
++  bool blinking = _blinkLeft > 0 || _blinkOn;
++  if (blinking) {
++    if (reached(now, _blinkNextMs)) {
++      if (_blinkOn) { _blinkOn = false; _blinkLeft--; _blinkNextMs = now + 300; }
++      else if (_blinkLeft) { _blinkOn = true; _blinkNextMs = now + (_blinkLong ? 1000 : 250); }
++    }
++    _level = _blinkOn ? 1.0f : 0.0f;
++    if (!_blinkLeft && !_blinkOn) _lastTouchMs = now;  /* settle back from a fresh "touch" */
++  } else {
++    if (_lightMode == LIGHT_OFF) target = 0;
++    else if (_timerRunning()) {
++      float ph = (float)(now % KEVFM_BREATH_MS) / KEVFM_BREATH_MS;
++      target = KEVFM_BREATH_MIN + (1.0f - KEVFM_BREATH_MIN) * (0.5f - 0.5f * cosf(2 * PI * ph));
++    }
++    else if (_lightMode == LIGHT_ALWAYS) target = 1;
++    else target = (now - _lastTouchMs < KEVFM_TOUCH_GLOW_MS) ? 1 : 0;
++    if (target > _level) { _level += (float)dt / KEVFM_FADE_IN_MS;  if (_level > target) _level = target; }
++    else                 { _level -= (float)dt / KEVFM_FADE_OUT_MS; if (_level < target) _level = target; }
++  }
++  float g = _level * _level * KEVFM_LED_MAX;          /* rough gamma so fades look even */
++  ledcWrite(KEVFM_PIN_LED, (uint32_t)(g * ((1 << KEVFM_LED_BITS) - 1)));
++}
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm.h yoRadio/src/plugins/KevFM/kevfm.h
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm.h	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm.h	2026-10-29 09:46:01.991710600 -0400
+@@ -0,0 +1,138 @@
++/*
++ * KevFM gift radio plugin for yoRadio.
++ *
++ * Owns: software grounds (D18/D19/D22), amp SD (D21), sleep-timer button (D13),
++ * status light (D2), knob press (light mode), power-button sleep, KevFM-only station,
++ * always-play. See E:\KevinFM\dev\gusi_radio_handwired\firmware_spec.md
++ *
++ * Needs the small "KevFM patch" in src/core/controls.cpp (kevfm_btn_event / kevfm_on_turn hooks).
++ */
++#ifndef KEVFM_H
++#define KEVFM_H
++
++#include "../../pluginsManager/pluginsManager.h"
++
++/*  Pins  */
++#define KEVFM_PIN_SW_GND_SLEEPBTN  18   /* sleep button's ground  */
++#define KEVFM_PIN_SW_GND_LED       19   /* LED cathode            */
++#define KEVFM_PIN_SW_GND_ENCODER   22   /* KY-040 GND             */
++#define KEVFM_PIN_AMP_SD           21   /* INPUT = on, OUTPUT LOW = off, never HIGH */
++#define KEVFM_PIN_SLEEPBTN         13   /* to D18, internal pull-up */
++#define KEVFM_PIN_LED               2   /* -> 220R -> LED -> D19   */
++#define KEVFM_PIN_POWER             4   /* power/wake, real GND (yoRadio BTN_MODE / WAKE_PIN) */
++
++/*  Things the radio says: a spoken clip from /clips/<name>.mp3 in its file storage, plus a
++    blink pattern on the status light (also the fallback if a clip file is missing).  */
++enum kevfmClip_e : uint8_t {
++  CLIP_SLEEP_10, CLIP_SLEEP_15, CLIP_SLEEP_30, CLIP_SLEEP_60, CLIP_SLEEP_OFF,
++  CLIP_TIME_LEFT,                   /* "About twenty-five minutes left": minutes passed separately, 0 = under a minute */
++  CLIP_LIGHT_TOUCHED, CLIP_LIGHT_ON, CLIP_LIGHT_OFF,
++  CLIP_GOODNIGHT, CLIP_WIFI_SETUP, CLIP_STATION_OFF
++};
++
++enum kevfmLight_e : uint8_t { LIGHT_TOUCHED = 0, LIGHT_ALWAYS = 1, LIGHT_OFF = 2 };
++
++class KevFM : public Plugin {
++public:
++  KevFM();
++  void registerNow();               /* called from initVariant(), see kevfm.cpp */
++  void on_setup();
++  void on_connect();
++  void on_end_setup();
++  void on_ticker();
++
++  /*  Called from the main loop (ctrls_on_loop) and from the controls.cpp patch  */
++  void loop();
++  bool btnEvent(int id, uint8_t kind);
++  bool clipBusy() const { return _clipPlaying || _seqActive; }   /* also answers the KevFM patch in audiohandlers.h */
++  void speakNow(const char *name);     /* play a clip to the end, then leave the stream stopped (updates) */
++  void onTurn();
++
++  /*  Web page (kevfm_web.cpp). Requests arrive on the web server's task, so they only leave
++      a request here; loop() carries it out on the main loop.  */
++  volatile int8_t   webSleep = -1;     /* minutes 0/10/15/30/60, -1 = none */
++  volatile int8_t   webLight = -1;     /* kevfmLight_e, -1 = none */
++  volatile uint32_t restartAt = 0;     /* millis() to restart at (after saving Wi-Fi), 0 = none */
++  uint8_t  lightMode() const { return _lightMode; }
++  uint8_t  sleepSetting() const { return kSleepMinutes(_timerIdx); }
++  uint32_t sleepSecondsLeft() const;
++  static uint8_t kSleepMinutes(uint8_t idx);
++
++private:
++  /* sleep timer */
++  uint8_t  _timerIdx = 0;            /* index into kSleepSteps, 0 = off */
++  uint32_t _timerEndMs = 0;
++  uint32_t _coalesceUntil = 0;       /* announce the setting when this passes */
++  bool     _sbDown = false, _sbLongDone = false;
++  uint32_t _sbChangeMs = 0, _sbDownMs = 0;
++  bool     _sbRaw = false;
++  /* light */
++  kevfmLight_e _lightMode = LIGHT_TOUCHED;
++  uint32_t _lastTouchMs = 0;
++  float    _level = 0;               /* 0..1 current brightness */
++  uint32_t _lastLedMs = 0;
++  /* blink announcement (stand-in for spoken clips) */
++  uint8_t  _blinkLeft = 0;
++  bool     _blinkLong = false;
++  uint32_t _blinkNextMs = 0;
++  bool     _blinkOn = false;
++  /* knob */
++  uint32_t _lastTurnMs = 0;
++  /* sleep / fade */
++  bool     _fading = false;
++  bool     _fadeCancelable = false;   /* timer fade: any touch keeps the radio on */
++  uint32_t _fadeStartMs = 0, _fadeMs = 0;
++  uint8_t  _fadeFromVol = 0;
++  bool     _powerHeld = false;
++  /* keep playing */
++  uint16_t _stoppedSecs = 0;
++  uint8_t  _failedTries = 0;           /* stream retries without a minute of playing */
++  bool     _stationOffSaid = false;
++  /* spoken clips */
++  bool     _clipPlaying = false;
++  bool     _clipResume = false;        /* start the stream again after the clip */
++  bool     _clipSleepAfter = false;    /* "Goodnight": deep sleep after the clip */
++  uint32_t _clipStartMs = 0;
++  uint32_t _lastWifiSayMs = 0;
++  uint16_t _apSecs = 0;
++  bool     _setDefaultStep = false;     /* first boot of 0.4.2+: knob step to 4 */
++  /* spoken sequence (IP address): clip names played one after another, "pause" = 1.2 s gap */
++  static const uint8_t SEQ_MAX = 40;
++  char     _seq[SEQ_MAX][12];
++  uint8_t  _seqLen = 0, _seqPos = 0;
++  bool     _seqActive = false, _seqResume = false;
++  uint32_t _seqPauseUntil = 0;
++  /* power + sleep held together: say the IP address */
++  uint32_t _comboSince = 0, _comboEndMs = 0;
++  bool     _comboDone = false;
++
++  void _touch();
++  void _sleepBtnLoop();
++  void _sleepBtnShort();
++  void _sleepBtnLong();
++  void _timerLoop();
++  void _ledLoop();
++  void _say(kevfmClip_e clip, uint16_t minutes = 0);
++  bool _playClip(const char *name, bool sleepAfter = false);
++  void _speakIp();
++  void _seqLoop();
++  void _comboLoop();
++  void _clipLoop();
++  void _cycleLight();
++  void _startFadeToSleep(uint32_t fadeMs, bool cancelable);
++  void _cancelFade();
++  void _fadeLoop();
++  void _deepSleepNow();
++  void _ensureStation();
++  void _setSleep(uint8_t minutes);
++  void _setLight(kevfmLight_e mode);
++  void _webLoop();
++  bool _timerRunning() { return _timerIdx != 0; }
++};
++
++extern KevFM kevfm;
++
++/* kevfm_web.cpp */
++void kevfmWebLoop();     /* captive DNS + first Wi-Fi scan while in hotspot mode */
++
++#endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_ota.cpp yoRadio/src/plugins/KevFM/kevfm_ota.cpp
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_ota.cpp	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_ota.cpp	2026-10-27 21:35:19.497269200 -0400
+@@ -0,0 +1,419 @@
++/*
++ * KevFM radio firmware updates, the same way as the Bubs stock ticker: nothing happens
++ * unless someone presses a button on the radio's Firmware page.
++ *
++ *   POST /kevfm/update/check     read update.json from GitHub (raw file), compare versions
++ *   POST /kevfm/update/install   download the newer .bin (+ any web files listed), restart
++ *   POST /kevfm/update/upload    install a .bin file sent from the browser (no GitHub needed)
++ *   GET  /kevfm/update/status    state, message, versions, progress
++ *
++ * update.json:  {"version": "0.2.1", "file": "kevfm-radio.bin", "size": 1484051,
++ *                "web": ["kevfm.html", "setup.html", "firmware.html"]}
++ *   "file" is a plain file name in the repo root; "size" and "web" are optional. Web files
++ *   come from the repo's yoRadio/data/www/ and replace the radio's copies (saved Wi-Fi is
++ *   never touched).
++ *
++ * Check and install run on the main loop (the web request only queues them and returns),
++ * with the stream stopped while installing: this board has no PSRAM, and https needs the
++ * memory the stream buffer uses.
++ */
++#include "kevfm.h"
++#include "kevfm_ota.h"
++#include "kevfm_version.h"
++#include "../../core/options.h"
++#include "../../core/config.h"
++#include "../../core/player.h"
++#include "../../core/network.h"
++#include <WiFi.h>
++#include <WiFiClientSecure.h>
++#include <HTTPClient.h>
++#include <Update.h>
++#include <SPIFFS.h>
++#include <errno.h>
++
++enum otaState_e : uint8_t { OTA_IDLE, OTA_CHECKING, OTA_CHECKED, OTA_INSTALLING, OTA_DONE, OTA_FAILED };
++static const char *const kStateName[] = {"idle", "checking", "checked", "installing", "done", "failed"};
++
++static portMUX_TYPE otaMux = portMUX_INITIALIZER_UNLOCKED;
++static volatile otaState_e otaState = OTA_IDLE;
++static volatile bool checkQueued = false, installQueued = false, uploadActive = false;
++static volatile uint8_t otaProgress = 0;
++static volatile uint32_t otaRestartAt = 0;
++static char otaMessage[160] = "";
++static char latestVersion[24] = "";
++static char latestFile[64] = "";
++static uint32_t latestSize = 0;
++static bool updateAvailable = false;
++static const uint8_t KEVFM_MAX_WEB = 8;
++static String webFiles[KEVFM_MAX_WEB];
++static uint8_t webCount = 0;
++static bool uploadOk = false;
++static char uploadError[96] = "";
++
++static void setMsg(otaState_e st, const char *fmt, ...) {
++  char buf[sizeof(otaMessage)];
++  va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
++  portENTER_CRITICAL(&otaMux);
++  otaState = st;
++  strlcpy(otaMessage, buf, sizeof(otaMessage));
++  portEXIT_CRITICAL(&otaMux);
++  Serial.printf("##[KevFM]#\tupdate: %s\n", buf);
++}
++
++bool kevfmOtaBusy() {
++  return otaState == OTA_CHECKING || otaState == OTA_INSTALLING || checkQueued || installQueued || uploadActive || otaRestartAt;
++}
++
++/* ---------------------------------------------------------------- tiny JSON readers */
++static bool jsonString(const String &js, const char *key, String &out) {
++  String k = String("\"") + key + "\"";
++  int i = js.indexOf(k); if (i < 0) return false;
++  i = js.indexOf(':', i + k.length()); if (i < 0) return false;
++  i = js.indexOf('"', i); if (i < 0) return false;
++  int j = js.indexOf('"', i + 1); if (j < 0) return false;
++  out = js.substring(i + 1, j);
++  return true;
++}
++
++static bool jsonUInt(const String &js, const char *key, uint32_t &out) {
++  String k = String("\"") + key + "\"";
++  int i = js.indexOf(k); if (i < 0) return false;
++  i = js.indexOf(':', i + k.length()); if (i < 0) return false;
++  i++;
++  while (i < (int)js.length() && js[i] == ' ') i++;
++  if (i >= (int)js.length() || !isDigit(js[i])) return false;
++  out = (uint32_t)js.substring(i).toInt();
++  return true;
++}
++
++static uint8_t jsonStringArray(const String &js, const char *key, String out[], uint8_t max) {
++  String k = String("\"") + key + "\"";
++  int i = js.indexOf(k); if (i < 0) return 0;
++  i = js.indexOf('[', i + k.length()); if (i < 0) return 0;
++  int end = js.indexOf(']', i); if (end < 0) return 0;
++  uint8_t n = 0;
++  while (n < max) {
++    int a = js.indexOf('"', i); if (a < 0 || a > end) break;
++    int b = js.indexOf('"', a + 1); if (b < 0 || b > end) break;
++    out[n++] = js.substring(a + 1, b);
++    i = b + 1;
++  }
++  return n;
++}
++
++static bool plainName(const String &s) {
++  return s.length() > 0 && s.length() < 48 && s.indexOf("..") < 0 && s.indexOf('/') < 0 &&
++         s.indexOf('\\') < 0 && s.indexOf(':') < 0;
++}
++
++/* "0.2.10" > "0.2.9"; a leading v and anything after '-' are ignored */
++static int compareVersions(String a, String b) {
++  for (String *s : {&a, &b}) {
++    s->trim();
++    if (s->startsWith("v") || s->startsWith("V")) s->remove(0, 1);
++    int d = s->indexOf('-'); if (d >= 0) *s = s->substring(0, d);
++  }
++  int pa = 0, pb = 0;
++  for (int part = 0; part < 3; part++) {
++    int ea = a.indexOf('.', pa), eb = b.indexOf('.', pb);
++    long va = a.substring(pa, ea < 0 ? a.length() : ea).toInt();
++    long vb = b.substring(pb, eb < 0 ? b.length() : eb).toInt();
++    if (va != vb) return va < vb ? -1 : 1;
++    pa = ea < 0 ? a.length() : ea + 1;
++    pb = eb < 0 ? b.length() : eb + 1;
++  }
++  return 0;
++}
++
++/* ---------------------------------------------------------------- stream pause */
++static bool stopStream() {
++  bool was = player.status() == PLAYING;
++  if (was) {
++    player.sendCommand({PR_STOP, 0});
++    player.loop();                                  /* we are on the main loop: run it now */
++    delay(300);
++  }
++  return was;
++}
++
++/* ---------------------------------------------------------------- check */
++static void doCheck() {
++  setMsg(OTA_CHECKING, "Checking GitHub for new firmware...");
++  if (WiFi.status() != WL_CONNECTED) { setMsg(OTA_FAILED, "The radio is not connected to the Internet."); return; }
++  uint32_t big = ESP.getMaxAllocHeap();
++  bool paused = false;
++  if (big < 45000) paused = stopStream();           /* not enough room for https while streaming */
++  Serial.printf("##[KevFM]#\tupdate check: largest free block %u bytes%s\n", big, paused ? ", stream paused" : "");
++
++  WiFiClientSecure client;
++  client.setInsecure();                             /* as the ticker: plain raw.githubusercontent.com */
++  HTTPClient http;
++  http.setReuse(false);
++  http.setTimeout(12000);
++  String payload;
++  int code = -1;
++  if (http.begin(client, KEVFM_UPDATE_MANIFEST)) {
++    code = http.GET();
++    if (code == HTTP_CODE_OK) payload = http.getString();
++    http.end();
++  }
++  client.stop();
++  if (paused) player.sendCommand({PR_PLAY, 1});
++
++  if (code != HTTP_CODE_OK) {
++    if (code < 0) setMsg(OTA_FAILED, "Couldn't reach GitHub (%s). You can still upload a .bin file below.", HTTPClient::errorToString(code).c_str());
++    else setMsg(OTA_FAILED, "GitHub answered HTTP %d for update.json. You can still upload a .bin file below.", code);
++    return;
++  }
++  String ver, file;
++  uint32_t size = 0;
++  if (!jsonString(payload, "version", ver) || !ver.length()) { setMsg(OTA_FAILED, "update.json has no version."); return; }
++  if (!jsonString(payload, "file", file)) file = "kevfm-radio.bin";
++  file.trim();
++  if (!plainName(file) || !file.endsWith(".bin")) { setMsg(OTA_FAILED, "update.json has an invalid file name."); return; }
++  jsonUInt(payload, "size", size);
++  String web[KEVFM_MAX_WEB];
++  uint8_t nweb = jsonStringArray(payload, "web", web, KEVFM_MAX_WEB);
++  for (uint8_t i = 0; i < nweb; i++) if (!plainName(web[i])) { setMsg(OTA_FAILED, "update.json has an invalid web file name."); return; }
++
++  int cmp = compareVersions(ver, KEVFM_VERSION);
++  portENTER_CRITICAL(&otaMux);
++  strlcpy(latestVersion, ver.c_str(), sizeof(latestVersion));
++  strlcpy(latestFile, file.c_str(), sizeof(latestFile));
++  latestSize = size;
++  updateAvailable = cmp > 0;
++  portEXIT_CRITICAL(&otaMux);
++  webCount = nweb;
++  for (uint8_t i = 0; i < nweb; i++) webFiles[i] = web[i];
++  if (cmp > 0) setMsg(OTA_CHECKED, "Version %s is available (this radio has %s).", ver.c_str(), KEVFM_VERSION);
++  else if (cmp == 0) setMsg(OTA_CHECKED, "This radio already has the latest firmware (%s).", KEVFM_VERSION);
++  else setMsg(OTA_CHECKED, "This radio (%s) is newer than the published firmware (%s).", KEVFM_VERSION, ver.c_str());
++}
++
++/* ---------------------------------------------------------------- install */
++static bool download(const String &url, const char *what, uint32_t expect, bool toFlash, const char *spiffsPath) {
++  WiFiClientSecure client;
++  client.setInsecure();
++  client.setTimeout(15000);
++  HTTPClient http;
++  http.setReuse(false);
++  http.setTimeout(15000);
++  if (!http.begin(client, url)) { setMsg(OTA_FAILED, "Couldn't open the %s download.", what); return false; }
++  int code = http.GET();
++  if (code != HTTP_CODE_OK) {
++    if (code < 0) setMsg(OTA_FAILED, "%s download failed: %s.", what, HTTPClient::errorToString(code).c_str());
++    else setMsg(OTA_FAILED, "GitHub answered HTTP %d for the %s.", code, what);
++    http.end(); client.stop(); return false;
++  }
++  int len = http.getSize();
++  uint32_t room = ESP.getFreeSketchSpace() & 0xFFFFF000;
++  File f;
++  if (toFlash) {
++    if ((len > 0 && (uint32_t)len > room) || (expect && expect > room)) { setMsg(OTA_FAILED, "The new firmware is too big for this radio."); http.end(); client.stop(); return false; }
++    if (!Update.begin(len > 0 ? (uint32_t)len : room, U_FLASH)) { setMsg(OTA_FAILED, "Couldn't start writing the firmware (error %u).", Update.getError()); http.end(); client.stop(); return false; }
++  } else {
++    f = SPIFFS.open(spiffsPath, "w");
++    if (!f) { setMsg(OTA_FAILED, "Couldn't save %s.", what); http.end(); client.stop(); return false; }
++  }
++  WiFiClient *stream = http.getStreamPtr();
++  uint8_t buf[1024];
++  size_t written = 0;
++  uint32_t lastData = millis();
++  bool failed = false;
++  int lastPct = -1;
++  while ((http.connected() || stream->available()) && (len < 0 || written < (size_t)len)) {
++    size_t avail = stream->available();
++    if (!avail) {
++      if (millis() - lastData > 15000) { setMsg(OTA_FAILED, "The %s download timed out.", what); failed = true; break; }
++      delay(1);
++      continue;
++    }
++    int n = stream->readBytes((char *)buf, avail > sizeof(buf) ? sizeof(buf) : avail);
++    if (n <= 0) { setMsg(OTA_FAILED, "The %s download stopped.", what); failed = true; break; }
++    size_t w = toFlash ? Update.write(buf, n) : f.write(buf, n);
++    if (w != (size_t)n) {
++      if (toFlash) setMsg(OTA_FAILED, "Writing the firmware failed (error %u).", Update.getError());
++      else setMsg(OTA_FAILED, "Saving %s failed after %u of %d bytes (wrote %u of %d; storage %u of %u bytes used, errno %d).",
++                  what, (unsigned)written, len, (unsigned)w, n, (unsigned)SPIFFS.usedBytes(), (unsigned)SPIFFS.totalBytes(), errno);
++      failed = true;
++      break;
++    }
++    written += w;
++    lastData = millis();
++    if (toFlash && len > 0) {
++      int pct = (int)(written * 100ULL / (size_t)len);
++      otaProgress = pct > 99 ? 99 : pct;
++      if (pct / 10 != lastPct) { lastPct = pct / 10; setMsg(OTA_INSTALLING, "Downloading firmware: %d%%", pct); }
++    }
++  }
++  http.end();
++  client.stop();
++  if (!failed && len > 0 && written != (size_t)len) { setMsg(OTA_FAILED, "The %s download ended early.", what); failed = true; }
++  if (toFlash) {
++    if (failed) { Update.abort(); return false; }
++    if (!Update.end(true)) { setMsg(OTA_FAILED, "The new firmware didn't check out (error %u). Nothing was changed.", Update.getError()); return false; }
++  } else {
++    f.close();
++    if (failed) { SPIFFS.remove(spiffsPath); return false; }
++  }
++  return true;
++}
++
++static void doInstall() {
++  char file[sizeof(latestFile)], ver[sizeof(latestVersion)];
++  uint32_t size;
++  bool avail;
++  portENTER_CRITICAL(&otaMux);
++  strlcpy(file, latestFile, sizeof(file)); strlcpy(ver, latestVersion, sizeof(ver));
++  size = latestSize; avail = updateAvailable;
++  portEXIT_CRITICAL(&otaMux);
++  if (!avail) { setMsg(OTA_FAILED, "Check for an update first."); return; }
++  if (WiFi.status() != WL_CONNECTED) { setMsg(OTA_FAILED, "The radio is not connected to the Internet."); return; }
++  otaProgress = 0;
++  setMsg(OTA_INSTALLING, "Stopping the music for the update...");
++  kevfm.speakNow("update_start");                   /* "Updating the radio. Please don't unplug me." */
++  stopStream();
++  Serial.printf("##[KevFM]#\tupdate install: largest free block %u bytes, storage %u of %u bytes used\n",
++                ESP.getMaxAllocHeap(), (unsigned)SPIFFS.usedBytes(), (unsigned)SPIFFS.totalBytes());
++
++  /* web files first, to temporary names; they replace the old ones only if the firmware
++     installs too, so pages and firmware stay matched */
++  for (uint8_t i = 0; i < webCount; i++) {
++    setMsg(OTA_INSTALLING, "Downloading web page %s...", webFiles[i].c_str());
++    String tmp = "/www/" + webFiles[i] + ".new";
++    if (!download(String(KEVFM_UPDATE_BASE) + KEVFM_UPDATE_WEBDIR + webFiles[i], webFiles[i].c_str(), 0, false, tmp.c_str())) {
++      for (uint8_t j = 0; j <= i; j++) SPIFFS.remove("/www/" + webFiles[j] + ".new");
++      kevfm.speakNow("update_failed");              /* "The update didn't work. I'll keep playing." */
++      player.sendCommand({PR_PLAY, 1});
++      return;
++    }
++  }
++  setMsg(OTA_INSTALLING, "Downloading firmware %s...", ver);
++  if (!download(String(KEVFM_UPDATE_BASE) + file, "firmware", size, true, nullptr)) {
++    for (uint8_t j = 0; j < webCount; j++) SPIFFS.remove("/www/" + webFiles[j] + ".new");
++    kevfm.speakNow("update_failed");
++    player.sendCommand({PR_PLAY, 1});
++    return;
++  }
++  for (uint8_t i = 0; i < webCount; i++) {
++    String fin = "/www/" + webFiles[i];
++    SPIFFS.remove(fin);
++    SPIFFS.rename(fin + ".new", fin);
++  }
++  otaProgress = 100;
++  setMsg(OTA_DONE, "Version %s installed. The radio is restarting...", ver);
++  otaRestartAt = millis() + 2500;                   /* let the page see "done" first */
++}
++
++/* main loop */
++void kevfmOtaLoop() {
++  if (checkQueued) { checkQueued = false; doCheck(); }
++  if (installQueued) { installQueued = false; doInstall(); }
++  if (otaRestartAt && (int32_t)(millis() - otaRestartAt) >= 0) {
++    Serial.println("##[KevFM]#\tupdate: restarting");
++    delay(100);
++    ESP.restart();
++  }
++}
++
++/* ---------------------------------------------------------------- web handlers */
++static void sendJson(AsyncWebServerRequest *request, const String &json, int code = 200) {
++  AsyncWebServerResponse *r = request->beginResponse(code, "application/json", json);
++  r->addHeader("Cache-Control", "no-store");
++  request->send(r);
++}
++
++static void addEscaped(String &out, const char *s) {
++  out += '"';
++  for (; *s; s++) {
++    if (*s == '"' || *s == '\\') out += '\\';
++    if ((uint8_t)*s >= 0x20) out += *s;
++  }
++  out += '"';
++}
++
++static void onStatus(AsyncWebServerRequest *request) {
++  char msg[sizeof(otaMessage)], ver[sizeof(latestVersion)];
++  bool avail; uint32_t size; otaState_e st;
++  portENTER_CRITICAL(&otaMux);
++  strlcpy(msg, otaMessage, sizeof(msg)); strlcpy(ver, latestVersion, sizeof(ver));
++  avail = updateAvailable; size = latestSize; st = otaState;
++  portEXIT_CRITICAL(&otaMux);
++  if (checkQueued) st = OTA_CHECKING;
++  if (installQueued) st = OTA_INSTALLING;
++  String out = "{\"state\":\"";
++  out += kStateName[st];
++  out += "\",\"message\":"; addEscaped(out, msg);
++  out += ",\"current\":\"" KEVFM_VERSION "\",\"latest\":"; addEscaped(out, ver);
++  out += ",\"available\":"; out += avail ? "true" : "false";
++  out += ",\"size\":"; out += size;
++  out += ",\"progress\":"; out += otaProgress;
++  out += ",\"repo\":\"" KEVFM_UPDATE_BASE "\"}";
++  sendJson(request, out);
++}
++
++static void onCheck(AsyncWebServerRequest *request) {
++  if (kevfmOtaBusy()) { sendJson(request, "{\"ok\":false,\"error\":\"An update is already running.\"}", 409); return; }
++  checkQueued = true;
++  sendJson(request, "{\"ok\":true}");
++}
++
++static void onInstall(AsyncWebServerRequest *request) {
++  if (kevfmOtaBusy()) { sendJson(request, "{\"ok\":false,\"error\":\"An update is already running.\"}", 409); return; }
++  if (!updateAvailable) { sendJson(request, "{\"ok\":false,\"error\":\"Check for an update first.\"}", 409); return; }
++  installQueued = true;
++  sendJson(request, "{\"ok\":true}");
++}
++
++/* manual .bin upload: runs on the web server's task, like yoRadio's own /update */
++static void onUploadData(AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final) {
++  if (!index) {
++    uploadOk = false; uploadError[0] = 0;
++    if (otaState == OTA_INSTALLING || checkQueued || installQueued || otaRestartAt) { strlcpy(uploadError, "An update is already running.", sizeof(uploadError)); return; }
++    uploadActive = true;
++    otaProgress = 0;
++    setMsg(OTA_INSTALLING, "Receiving %s...", filename.c_str());
++    player.sendCommand({PR_STOP, 0});
++    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
++      snprintf(uploadError, sizeof(uploadError), "Couldn't start writing the firmware (error %u).", Update.getError());
++      uploadActive = false;
++      return;
++    }
++  }
++  if (!uploadActive || uploadError[0]) return;
++  if (len && Update.write(data, len) != len) {
++    snprintf(uploadError, sizeof(uploadError), "Writing the firmware failed (error %u).", Update.getError());
++    Update.abort();
++    uploadActive = false;
++    return;
++  }
++  size_t total = request->contentLength();
++  if (total) otaProgress = (uint8_t)min((size_t)99, (index + len) * 100 / total);
++  if (final) {
++    if (Update.end(true)) uploadOk = true;
++    else snprintf(uploadError, sizeof(uploadError), "That file isn't valid firmware for this radio (error %u). Nothing was changed.", Update.getError());
++    uploadActive = false;
++  }
++}
++
++static void onUploadDone(AsyncWebServerRequest *request) {
++  if (uploadOk) {
++    otaProgress = 100;
++    setMsg(OTA_DONE, "Firmware file installed. The radio is restarting...");
++    otaRestartAt = millis() + 2500;
++    sendJson(request, "{\"ok\":true}");
++  } else {
++    const char *err = uploadError[0] ? uploadError : "The upload didn't arrive.";
++    setMsg(OTA_FAILED, "%s", err);
++    player.sendCommand({PR_PLAY, 1});
++    String out = "{\"ok\":false,\"error\":"; addEscaped(out, err); out += '}';
++    sendJson(request, out, 400);
++  }
++}
++
++void kevfmOtaBegin(AsyncWebServer &server) {
++  server.on("/kevfm/update/status", HTTP_GET, onStatus);
++  server.on("/kevfm/update/check", HTTP_POST, onCheck);
++  server.on("/kevfm/update/install", HTTP_POST, onInstall);
++  server.on("/kevfm/update/upload", HTTP_POST, onUploadDone, onUploadData);
++}
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_ota.h yoRadio/src/plugins/KevFM/kevfm_ota.h
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_ota.h	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_ota.h	2026-10-25 20:57:34.029499500 -0400
+@@ -0,0 +1,11 @@
++#ifndef KEVFM_OTA_H
++#define KEVFM_OTA_H
++
++#include "../../AsyncWebServer/ESPAsyncWebServer.h"
++
++/* kevfm_ota.cpp: GitHub check/install and .bin upload (see the comment at its top) */
++void kevfmOtaBegin(AsyncWebServer &server);
++void kevfmOtaLoop();     /* main loop: runs a queued check/install, restarts when done */
++bool kevfmOtaBusy();     /* checking, installing, receiving an upload, or about to restart */
++
++#endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_settings.cpp yoRadio/src/plugins/KevFM/kevfm_settings.cpp
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_settings.cpp	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_settings.cpp	2026-10-29 09:46:01.993704400 -0400
+@@ -0,0 +1,159 @@
++/*
++ * KevFM radio Settings page endpoints: only the yoRadio settings that matter on a radio
++ * with no screen, no remote and one station (see README, "Web pages").
++ *
++ *   GET  /kevfm/settings   {"name","volsteps","encacc","bass","middle","treble"}
++ *   POST /kevfm/settings   any of: name, volsteps (1-10), encacc (0-700), bass/middle/treble (-16..16)
++ *   POST /kevfm/restart    restart the radio
++ *   POST /kevfm/factory    back to factory settings (keeps saved Wi-Fi), then restart
++ *
++ * Same stores as yoRadio's own settings commands (commandhandler.cpp); like yoRadio's web
++ * socket handler, these run on the web server's task. Restarts wait for the main loop so the
++ * answer reaches the phone first.
++ */
++#include "kevfm.h"
++#include "kevfm_settings.h"
++#include "../../core/options.h"
++#include "../../core/config.h"
++#include "../../core/controls.h"
++#include <ESPmDNS.h>
++#include <Preferences.h>
++#include <EEPROM.h>
++#include <SPIFFS.h>
++#include "esp_mac.h"
++
++static volatile uint32_t restartAt = 0;
++static volatile bool factoryPending = false;
++
++/* "kevfm-e330": matches the setup hotspot KevFM-Radio-E330 */
++static void defaultName(char *out, size_t len) {
++  uint8_t mac[6] = {0};
++  esp_read_mac(mac, ESP_MAC_WIFI_STA);
++  snprintf(out, len, "kevfm-%02x%02x", mac[4], mac[5]);
++}
++
++/* yoRadio's default network name is "yoradio-<chip id>": give the radio a KevFM one instead
++   (called once connected, after yoRadio has started mDNS) */
++void kevfmFixDefaultName() {
++  if (strncmp(config.store.mdnsname, "yoradio", 7) != 0 && config.store.mdnsname[0]) return;
++  char name[MDNS_LENGTH];
++  defaultName(name, sizeof(name));
++  config.saveValue(config.store.mdnsname, name, MDNS_LENGTH);
++  MDNS.end();
++  MDNS.begin(config.store.mdnsname);
++  Serial.printf("##[KevFM]#\tnetwork name %s.local\n", config.store.mdnsname);
++}
++
++/* One line with every KevFM-relevant setting, for the USB log (at startup and after a change) */
++static void printSettings(const char *why) {
++  Serial.printf("##[KevFM]#\tsettings (%s): name %s.local, volume %u, volume step %u, knob speed-up %u, "
++                "bass %+d, middle %+d, treble %+d, light mode %u, storage %u of %u bytes used\n",
++                why, config.store.mdnsname, config.store.volume, config.store.volsteps, config.store.encacc,
++                config.store.bass, config.store.middle, config.store.trebble, kevfm.lightMode(),
++                (unsigned)SPIFFS.usedBytes(), (unsigned)SPIFFS.totalBytes());
++}
++
++static String param(AsyncWebServerRequest *request, const char *name) {
++  if (request->hasParam(name, true)) return request->getParam(name, true)->value();
++  if (request->hasParam(name)) return request->getParam(name)->value();
++  return String();
++}
++
++static void sendJson(AsyncWebServerRequest *request, const String &json, int code = 200) {
++  AsyncWebServerResponse *r = request->beginResponse(code, "application/json", json);
++  r->addHeader("Cache-Control", "no-store");
++  request->send(r);
++}
++
++static void onGet(AsyncWebServerRequest *request) {
++  String out = "{\"name\":\"";
++  out += config.store.mdnsname;                     /* letters, digits and '-' only */
++  out += "\",\"volsteps\":"; out += config.store.volsteps;
++  out += ",\"encacc\":"; out += config.store.encacc;
++  out += ",\"bass\":"; out += config.store.bass;
++  out += ",\"middle\":"; out += config.store.middle;
++  out += ",\"treble\":"; out += config.store.trebble;
++  out += '}';
++  sendJson(request, out);
++}
++
++static bool inRange(const String &v, long lo, long hi, long &out) {
++  if (!v.length()) return false;
++  for (size_t i = 0; i < v.length(); i++) if (!(isDigit(v[i]) || (i == 0 && v[i] == '-'))) return false;
++  out = v.toInt();
++  return out >= lo && out <= hi;
++}
++
++static void onSet(AsyncWebServerRequest *request) {
++  long n;
++  String v = param(request, "name");
++  if (v.length()) {
++    v.trim();
++    v.toLowerCase();
++    bool ok = v.length() >= 1 && v.length() < MDNS_LENGTH && v[0] != '-' && v[v.length() - 1] != '-';
++    for (size_t i = 0; ok && i < v.length(); i++) ok = isLowerCase(v[i]) || isDigit(v[i]) || v[i] == '-';
++    if (!ok) { sendJson(request, "{\"ok\":false,\"error\":\"Use 1 to 23 letters, digits or dashes (not at the start or end).\"}", 400); return; }
++    config.saveValue(config.store.mdnsname, v.c_str(), MDNS_LENGTH);
++    MDNS.end();
++    MDNS.begin(config.store.mdnsname);
++    Serial.printf("##[KevFM]#\tnetwork name %s.local\n", config.store.mdnsname);
++  }
++  v = param(request, "volsteps");
++  if (v.length()) {
++    if (!inRange(v, 1, 10, n)) { sendJson(request, "{\"ok\":false,\"error\":\"Volume step must be 1 to 10.\"}", 400); return; }
++    config.saveValue(&config.store.volsteps, (uint8_t)n);
++  }
++  v = param(request, "encacc");
++  if (v.length()) {
++    if (!inRange(v, 0, 700, n)) { sendJson(request, "{\"ok\":false,\"error\":\"Knob acceleration must be 0 to 700.\"}", 400); return; }
++    setEncAcceleration((uint16_t)n);
++  }
++  String b = param(request, "bass"), m = param(request, "middle"), t = param(request, "treble");
++  if (b.length() || m.length() || t.length()) {
++    long bv = config.store.bass, mv = config.store.middle, tv = config.store.trebble;
++    if ((b.length() && !inRange(b, -16, 16, bv)) || (m.length() && !inRange(m, -16, 16, mv)) || (t.length() && !inRange(t, -16, 16, tv))) {
++      sendJson(request, "{\"ok\":false,\"error\":\"Tone settings must be -16 to 16.\"}", 400); return;
++    }
++    config.setTone((int8_t)bv, (int8_t)mv, (int8_t)tv);
++    /* yoRadio's setTone() writes bass/middle without committing and relies on the treble save
++       to commit, but skips that save when treble is unchanged: bass/middle-only changes were
++       lost at the next restart. Commit here. */
++    EEPROM.commit();
++  }
++  printSettings("changed on the Settings page");
++  sendJson(request, "{\"ok\":true}");
++}
++
++static void onRestart(AsyncWebServerRequest *request) {
++  restartAt = millis() + 1500;
++  sendJson(request, "{\"ok\":true}");
++}
++
++static void onFactory(AsyncWebServerRequest *request) {
++  factoryPending = true;
++  restartAt = millis() + 1500;
++  sendJson(request, "{\"ok\":true}");
++}
++
++/* main loop */
++void kevfmSettingsLoop() {
++  static bool printed = false;
++  if (!printed) { printed = true; printSettings("startup"); }
++  if (!restartAt || (int32_t)(millis() - restartAt) < 0) return;
++  if (factoryPending) {
++    Serial.println("##[KevFM]#\tfactory settings (Wi-Fi kept), restarting");
++    Preferences p;
++    if (p.begin("kevfm", false)) { p.clear(); p.end(); }   /* light mode back to "when touched" */
++    config.reset();                                         /* yoRadio settings to defaults, restarts */
++  }
++  Serial.println("##[KevFM]#\trestarting (settings page)");
++  delay(100);
++  ESP.restart();
++}
++
++void kevfmSettingsBegin(AsyncWebServer &server) {
++  server.on("/kevfm/settings", HTTP_GET, onGet);
++  server.on("/kevfm/settings", HTTP_POST, onSet);
++  server.on("/kevfm/restart", HTTP_POST, onRestart);
++  server.on("/kevfm/factory", HTTP_POST, onFactory);
++}
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_settings.h yoRadio/src/plugins/KevFM/kevfm_settings.h
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_settings.h	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_settings.h	2026-10-26 21:31:08.151847500 -0400
+@@ -0,0 +1,11 @@
++#ifndef KEVFM_SETTINGS_H
++#define KEVFM_SETTINGS_H
++
++#include "../../AsyncWebServer/ESPAsyncWebServer.h"
++
++/* kevfm_settings.cpp: the KevFM Settings page's endpoints */
++void kevfmSettingsBegin(AsyncWebServer &server);
++void kevfmSettingsLoop();      /* main loop: restart / factory reset once the answer is sent */
++void kevfmFixDefaultName();    /* yoradio-xxxx -> kevfm-xxxx network name, once connected */
++
++#endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_station.h yoRadio/src/plugins/KevFM/kevfm_station.h
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_station.h	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_station.h	2026-10-25 11:09:43.916104300 -0400
+@@ -0,0 +1,16 @@
++#ifndef KEVFM_STATION_H
++#define KEVFM_STATION_H
++
++/*  The one and only station this radio plays.
++    The radio rewrites its station list to exactly this line at every boot, so a change here
++    plus a re-flash is all it takes (e.g. when the domain name replaces the IP).  */
++
++#define KEVFM_STATION_NAME   "The Mighty KevFM"
++
++/*  Icecast on AWS Lightsail (Montreal), port 8000. Plain http (the ESP32 decodes MP3 over http
++    with far less memory than https).  */
++#ifndef KEVFM_STREAM_URL
++  #define KEVFM_STREAM_URL   "http://15.175.80.104:8000/k874b8cb4ef7a9d88"
++#endif
++
++#endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_version.h yoRadio/src/plugins/KevFM/kevfm_version.h
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_version.h	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_version.h	2026-10-29 10:06:02.237864500 -0400
+@@ -0,0 +1,17 @@
++#ifndef KEVFM_VERSION_H
++#define KEVFM_VERSION_H
++
++/*  KevFM radio firmware version. Bump it for every release published to GitHub: the radio
++    offers an update when update.json's "version" is higher than this.  */
++#define KEVFM_VERSION        "0.4.4"
++
++/*  Where "Check for update" looks: the public GitHub repo, read as plain raw files
++    (the same simple pattern as the Bubs stock ticker). update.json, the .bin and the
++    web files are all fetched from here.  */
++#ifndef KEVFM_UPDATE_BASE
++  #define KEVFM_UPDATE_BASE  "https://raw.githubusercontent.com/LordKev007/kevfm-radio/main/"
++#endif
++#define KEVFM_UPDATE_MANIFEST  KEVFM_UPDATE_BASE "update.json"
++#define KEVFM_UPDATE_WEBDIR    "yoRadio/data/www/"   /* web files' folder in the repo */
++
++#endif
+diff -ruN -x build -x partitions.csv -x clips -x kevfm_pages.h upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_web.cpp yoRadio/src/plugins/KevFM/kevfm_web.cpp
+--- upstream_yoradio/yoRadio/src/plugins/KevFM/kevfm_web.cpp	1969-12-31 19:00:00.000000000 -0500
++++ yoRadio/src/plugins/KevFM/kevfm_web.cpp	2026-10-29 10:06:01.521998300 -0400
+@@ -0,0 +1,336 @@
++/*
++ * KevFM radio web pages and endpoints (see README.md, "Web pages").
++ *
++ *   /                 KevFM player page (setup page while the radio is in hotspot mode)
++ *   /setup            Wi-Fi setup page (scan list + type it in), also reachable when connected
++ *   /firmware         version, check GitHub for an update, upload a .bin (kevfm_ota.cpp)
++ *   /settings         KevFM Settings: radio name, knob, tone, restart, factory reset (kevfm_settings.cpp)
++ *   /settings.html    yoRadio's own pages: not linked anywhere, kept for Kevin (type the address)
++ *   GET  /kevfm/status    now playing, volume, sleep timer, light, Wi-Fi
++ *   POST /kevfm/set       volume=0..254 | sleep=0/10/15/30/60 | light=0..2
++ *   GET  /kevfm/scan      Wi-Fi networks nearby (starts a scan; ?refresh=1 rescans)
++ *   GET  /kevfm/networks  saved network names (never the passwords)
++ *   POST /kevfm/wifi      ssid, pass: save as first choice, restart
++ *   POST /kevfm/forget    ssid: remove a saved network
++ *
++ * Handlers run on the web server's task: they only read state or leave a request for the
++ * main loop (kevfm.webSleep / webLight / restartAt), except volume, which goes through
++ * yoRadio's player queue like the knob.
++ */
++#include "kevfm.h"
++#include "kevfm_station.h"
++#include "kevfm_ota.h"
++#include "kevfm_settings.h"
++#include "kevfm_version.h"
++#include "kevfm_pages.h"
++#include "../../core/options.h"
++#include "../../core/config.h"
++#include "../../core/player.h"
++#include "../../core/network.h"
++#include "../../AsyncWebServer/ESPAsyncWebServer.h"
++#include <SPIFFS.h>
++#include <WiFi.h>
++#include <DNSServer.h>
++
++void handleIndex(AsyncWebServerRequest *request);   /* yoRadio, netserver.cpp */
++
++static DNSServer dns;
++static bool dnsStarted = false;
++static bool firstScanStarted = false;
++static String scanJson;                             /* last finished scan, as a JSON array */
++static portMUX_TYPE scanMux = portMUX_INITIALIZER_UNLOCKED;
++
++static const uint8_t KEVFM_MAX_NETWORKS = 5;        /* yoRadio's config.ssids[5] */
++static const uint8_t KEVFM_MAX_SSID = 29;           /* yoRadio's ssid[30] */
++static const uint8_t KEVFM_MAX_PASS = 39;           /* yoRadio's password[40] */
++
++/* ---------------------------------------------------------------- helpers */
++static void jsonEscape(String &out, const char *s) {
++  out += '"';
++  for (; *s; s++) {
++    char c = *s;
++    if (c == '"' || c == '\\') { out += '\\'; out += c; }
++    else if ((uint8_t)c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
++    else out += c;
++  }
++  out += '"';
++}
++
++/* The KevFM pages live in the firmware (kevfm_pages.h, gzipped), so they always match it
++   and an update never has to write them to the radio's small file storage. */
++enum kevfmPage_e { PAGE_PLAYER, PAGE_SETUP, PAGE_FIRMWARE, PAGE_SETTINGS };
++
++static void sendPage(AsyncWebServerRequest *request, kevfmPage_e page) {
++  const uint8_t *data = kevfm_page_kevfm_html;
++  size_t len = kevfm_page_kevfm_html_len;
++  if (page == PAGE_SETUP)    { data = kevfm_page_setup_html;    len = kevfm_page_setup_html_len; }
++  if (page == PAGE_FIRMWARE) { data = kevfm_page_firmware_html; len = kevfm_page_firmware_html_len; }
++  if (page == PAGE_SETTINGS) { data = kevfm_page_settings_html; len = kevfm_page_settings_html_len; }
++  AsyncWebServerResponse *r = request->beginResponse_P(200, "text/html", data, len);
++  r->addHeader("Content-Encoding", "gzip");
++  r->addHeader("Cache-Control", "no-cache");
++  request->send(r);
++}
++
++/* Copies of the pages that 0.2.0 kept in storage: no longer used, and storage is tight */
++static void removeOldPageFiles() {
++  static const char *const old[] = {"/www/kevfm.html", "/www/setup.html", "/www/firmware.html", "/www/kevfm-cover-256.jpg"};
++  for (const char *path : old) {
++    if (SPIFFS.exists(path) && SPIFFS.remove(path)) Serial.printf("##[KevFM]#\tremoved old %s from storage\n", path);
++  }
++}
++
++static void sendJson(AsyncWebServerRequest *request, const String &json, int code = 200) {
++  AsyncWebServerResponse *r = request->beginResponse(code, "application/json", json);
++  r->addHeader("Cache-Control", "no-store");
++  request->send(r);
++}
++
++static String param(AsyncWebServerRequest *request, const char *name) {
++  if (request->hasParam(name, true)) return request->getParam(name, true)->value();
++  if (request->hasParam(name)) return request->getParam(name)->value();
++  return String();
++}
++
++/* saved networks as (ssid, pass) lines, in file order */
++static uint8_t readSaved(String ssids[], String passes[], uint8_t max) {
++  uint8_t n = 0;
++  File f = SPIFFS.open(SSIDS_PATH, "r");
++  if (!f) return 0;
++  while (f.available() && n < max) {
++    String line = f.readStringUntil('\n');
++    line.replace("\r", "");
++    int tab = line.indexOf('\t');
++    if (tab <= 0) continue;
++    ssids[n] = line.substring(0, tab);
++    passes[n] = line.substring(tab + 1);
++    n++;
++  }
++  f.close();
++  return n;
++}
++
++static bool writeSaved(String ssids[], String passes[], uint8_t n) {
++  File f = SPIFFS.open(SSIDS_PATH, "w");
++  if (!f) return false;
++  for (uint8_t i = 0; i < n; i++) { f.print(ssids[i]); f.print('\t'); f.print(passes[i]); f.print('\n'); }
++  f.close();
++  return true;
++}
++
++/* ---------------------------------------------------------------- Wi-Fi scan */
++static void startScan() {
++  if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return;
++  WiFi.scanDelete();
++  WiFi.scanNetworks(true, false);                   /* async, no hidden networks */
++}
++
++/* if a scan has finished, turn it into JSON (strongest first, one entry per name) */
++static void collectScan() {
++  int n = WiFi.scanComplete();
++  if (n < 0) return;
++  struct Net { String ssid; int rssi; bool open; };
++  Net *nets = new Net[n > 0 ? n : 1];
++  int count = 0;
++  for (int i = 0; i < n; i++) {
++    String s = WiFi.SSID(i);
++    if (!s.length() || s.length() > KEVFM_MAX_SSID) continue;
++    if (s.startsWith("KevFM-Radio")) continue;       /* our own or another radio's setup hotspot */
++    int rssi = WiFi.RSSI(i);
++    bool open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
++    int j = 0;
++    for (; j < count; j++) if (nets[j].ssid == s) break;
++    if (j < count) { if (rssi > nets[j].rssi) nets[j].rssi = rssi; continue; }
++    nets[count++] = {s, rssi, open};
++  }
++  for (int i = 1; i < count; i++)                   /* strongest first */
++    for (int j = i; j > 0 && nets[j].rssi > nets[j - 1].rssi; j--) { Net t = nets[j]; nets[j] = nets[j - 1]; nets[j - 1] = t; }
++  String out = "[";
++  for (int i = 0; i < count; i++) {
++    if (i) out += ',';
++    out += "{\"ssid\":"; jsonEscape(out, nets[i].ssid.c_str());
++    out += ",\"rssi\":"; out += nets[i].rssi;
++    out += ",\"open\":"; out += nets[i].open ? "true" : "false";
++    out += '}';
++  }
++  out += ']';
++  delete[] nets;
++  WiFi.scanDelete();
++  portENTER_CRITICAL(&scanMux);
++  scanJson = out;
++  portEXIT_CRITICAL(&scanMux);
++}
++
++/* main loop: captive DNS and a first scan while in hotspot mode, so the list is ready
++   by the time a phone opens the page */
++void kevfmWebLoop() {
++  static bool cleaned = false;
++  if (!cleaned) { cleaned = true; removeOldPageFiles(); }
++  if (network.status != SOFT_AP) return;
++  if (!dnsStarted) {
++    dns.setErrorReplyCode(DNSReplyCode::NoError);
++    dnsStarted = dns.start(53, "*", WiFi.softAPIP());
++    Serial.printf("##[KevFM]#\tsetup hotspot, captive page %s\n", dnsStarted ? "on" : "FAILED");
++  }
++  dns.processNextRequest();
++  if (!firstScanStarted) { firstScanStarted = true; startScan(); }
++}
++
++/* ---------------------------------------------------------------- handlers */
++static void onRoot(AsyncWebServerRequest *request) {
++  /* yoRadio's own cases: empty file system (Web Board Uploader) and ?command=value calls */
++  if (config.emptyFS || request->params() > 0 || request->method() != HTTP_GET) { handleIndex(request); return; }
++  sendPage(request, network.status == CONNECTED ? PAGE_PLAYER : PAGE_SETUP);
++}
++
++static void onCaptive(AsyncWebServerRequest *request) {
++  /* phones probe these on a new Wi-Fi; anything but the expected answer opens the sign-in
++     sheet, which then shows the setup page */
++  if (network.status == SOFT_AP) {
++    request->redirect(String("http://") + WiFi.softAPIP().toString() + "/setup");
++  } else {
++    request->send(404, "text/plain", "Not found");
++  }
++}
++
++static void onStatus(AsyncWebServerRequest *request) {
++  char title[BUFLEN], name[BUFLEN];
++  strlcpy(title, config.station.title, sizeof(title));
++  strlcpy(name, config.station.name, sizeof(name));
++  String out = "{\"station\":";
++  jsonEscape(out, name[0] ? name : KEVFM_STATION_NAME);
++  out += ",\"title\":"; jsonEscape(out, title);
++  out += ",\"playing\":"; out += player.status() == PLAYING ? "true" : "false";
++  out += ",\"volume\":"; out += config.store.volume;
++  out += ",\"sleep\":"; out += kevfm.sleepSetting();
++  out += ",\"left\":"; out += kevfm.sleepSecondsLeft();
++  out += ",\"light\":"; out += kevfm.lightMode();
++  out += ",\"mode\":"; jsonEscape(out, network.status == CONNECTED ? "connected" : "hotspot");
++  out += ",\"ssid\":"; jsonEscape(out, network.status == CONNECTED ? WiFi.SSID().c_str() : "");
++  out += ",\"rssi\":"; out += network.status == CONNECTED ? WiFi.RSSI() : 0;
++  out += ",\"ip\":"; jsonEscape(out, (network.status == CONNECTED ? WiFi.localIP() : WiFi.softAPIP()).toString().c_str());
++  out += ",\"version\":"; jsonEscape(out, KEVFM_VERSION);
++  out += '}';
++  sendJson(request, out);
++}
++
++static void onSet(AsyncWebServerRequest *request) {
++  String v = param(request, "volume");
++  if (v.length()) {
++    int vol = v.toInt();
++    if (vol < 0) vol = 0;
++    if (vol > 254) vol = 254;
++    player.setVol((uint8_t)vol);
++  }
++  v = param(request, "sleep");
++  if (v.length()) {
++    int m = v.toInt();
++    if (m == 0 || m == 10 || m == 15 || m == 30 || m == 60) kevfm.webSleep = (int8_t)m;
++    else { sendJson(request, "{\"ok\":false,\"error\":\"sleep must be 0, 10, 15, 30 or 60\"}", 400); return; }
++  }
++  v = param(request, "light");
++  if (v.length()) {
++    int l = v.toInt();
++    if (l >= 0 && l <= 2) kevfm.webLight = (int8_t)l;
++    else { sendJson(request, "{\"ok\":false,\"error\":\"light must be 0, 1 or 2\"}", 400); return; }
++  }
++  sendJson(request, "{\"ok\":true}");
++}
++
++static void onScan(AsyncWebServerRequest *request) {
++  collectScan();
++  bool refresh = request->hasParam("refresh");
++  String cached;
++  portENTER_CRITICAL(&scanMux);
++  cached = scanJson;
++  portEXIT_CRITICAL(&scanMux);
++  bool running = WiFi.scanComplete() == WIFI_SCAN_RUNNING;
++  if ((refresh || !cached.length()) && !running) { startScan(); running = true; }
++  String out = "{\"scanning\":";
++  out += running ? "true" : "false";
++  out += ",\"networks\":";
++  out += cached.length() ? cached : String("[]");
++  out += '}';
++  sendJson(request, out);
++}
++
++static void onNetworks(AsyncWebServerRequest *request) {
++  String ssids[KEVFM_MAX_NETWORKS], passes[KEVFM_MAX_NETWORKS];
++  uint8_t n = readSaved(ssids, passes, KEVFM_MAX_NETWORKS);
++  String out = "{\"max\":";
++  out += KEVFM_MAX_NETWORKS;
++  out += ",\"saved\":[";
++  for (uint8_t i = 0; i < n; i++) { if (i) out += ','; jsonEscape(out, ssids[i].c_str()); }
++  out += "]}";
++  sendJson(request, out);
++}
++
++static bool validText(const String &s) {
++  for (size_t i = 0; i < s.length(); i++) if (s[i] == '\t' || s[i] == '\n' || s[i] == '\r') return false;
++  return true;
++}
++
++static void onWifi(AsyncWebServerRequest *request) {
++  String ssid = param(request, "ssid"), pass = param(request, "pass");
++  if (!ssid.length() || ssid.length() > KEVFM_MAX_SSID || !validText(ssid)) {
++    sendJson(request, "{\"ok\":false,\"error\":\"The network name must be 1 to 29 characters.\"}", 400); return;
++  }
++  if (pass.length() > KEVFM_MAX_PASS || !validText(pass) || (pass.length() > 0 && pass.length() < 8)) {
++    sendJson(request, "{\"ok\":false,\"error\":\"The password must be 8 to 39 characters (or empty for an open network).\"}", 400); return;
++  }
++  String ssids[KEVFM_MAX_NETWORKS + 1], passes[KEVFM_MAX_NETWORKS + 1];
++  String oldS[KEVFM_MAX_NETWORKS], oldP[KEVFM_MAX_NETWORKS];
++  uint8_t old = readSaved(oldS, oldP, KEVFM_MAX_NETWORKS);
++  uint8_t n = 0;
++  ssids[n] = ssid; passes[n] = pass; n++;          /* new one first: tried first after restart */
++  for (uint8_t i = 0; i < old && n < KEVFM_MAX_NETWORKS; i++) {
++    if (oldS[i] == ssid) continue;
++    ssids[n] = oldS[i]; passes[n] = oldP[i]; n++;
++  }
++  if (!writeSaved(ssids, passes, n)) { sendJson(request, "{\"ok\":false,\"error\":\"Could not save.\"}", 500); return; }
++  Serial.printf("##[KevFM]#\tWi-Fi saved: %s (%u networks)\n", ssid.c_str(), n);
++  kevfm.restartAt = millis() + 2000;               /* let this answer reach the phone first */
++  sendJson(request, "{\"ok\":true}");
++}
++
++static void onForget(AsyncWebServerRequest *request) {
++  String ssid = param(request, "ssid");
++  String ssids[KEVFM_MAX_NETWORKS], passes[KEVFM_MAX_NETWORKS];
++  uint8_t old = readSaved(ssids, passes, KEVFM_MAX_NETWORKS), n = 0;
++  for (uint8_t i = 0; i < old; i++) {
++    if (ssids[i] == ssid) continue;
++    ssids[n] = ssids[i]; passes[n] = passes[i]; n++;
++  }
++  if (n == old) { sendJson(request, "{\"ok\":false,\"error\":\"Not saved.\"}", 404); return; }
++  if (!writeSaved(ssids, passes, n)) { sendJson(request, "{\"ok\":false,\"error\":\"Could not save.\"}", 500); return; }
++  config.saveValue(&config.store.lastSSID, (uint8_t)0);   /* indexes moved; start from the top next boot */
++  sendJson(request, "{\"ok\":true}");
++}
++
++/* called by the KevFM patch in NetServer::begin(), before yoRadio adds its own "/" */
++void kevfm_web_begin(AsyncWebServer &server) {
++  server.on("/", HTTP_ANY, onRoot);
++  server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { sendPage(r, PAGE_SETUP); });
++  server.on("/firmware", HTTP_GET, [](AsyncWebServerRequest *r) { sendPage(r, PAGE_FIRMWARE); });
++  server.on("/settings", HTTP_GET, [](AsyncWebServerRequest *r) { sendPage(r, PAGE_SETTINGS); });
++  server.on("/kevfm-cover-256.jpg", HTTP_GET, [](AsyncWebServerRequest *r) {   /* cover: in the firmware, not storage */
++    AsyncWebServerResponse *res = r->beginResponse_P(200, "image/jpeg", kevfm_cover_jpg, kevfm_cover_jpg_len);
++    res->addHeader("Cache-Control", "max-age=86400");
++    r->send(res);
++  });
++  kevfmOtaBegin(server);
++  kevfmSettingsBegin(server);
++  server.on("/kevfm/status", HTTP_GET, onStatus);
++  server.on("/kevfm/set", HTTP_POST, onSet);
++  server.on("/kevfm/scan", HTTP_GET, onScan);
++  server.on("/kevfm/networks", HTTP_GET, onNetworks);
++  server.on("/kevfm/wifi", HTTP_POST, onWifi);
++  server.on("/kevfm/forget", HTTP_POST, onForget);
++  static const char *const probes[] = {
++    "/hotspot-detect.html", "/library/test/success.html",             /* Apple */
++    "/generate_204", "/gen_204",                                      /* Android */
++    "/connecttest.txt", "/ncsi.txt", "/redirect", "/fwlink",          /* Windows */
++    "/canonical.html", "/success.txt"                                 /* Firefox, others */
++  };
++  for (const char *p : probes) server.on(p, HTTP_ANY, onCaptive);
++}

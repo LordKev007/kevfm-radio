@@ -196,7 +196,7 @@ function showStep(i, instant) {
   root.rotation.set(step.flip ? Math.PI : 0, 0, 0);
   root.updateMatrixWorld(true);
   for (const [id, n] of Object.entries(nodes)) {
-    n.obj.visible = show.has(id) || (n.kind === "plug" && show.has("wire_" + n.wire));
+    n.stepVis = show.has(id) || (n.kind === "plug" && show.has("wire_" + n.wire));
     n.obj.position.copy(n.home);
     n.mat.emissive && (n.baseEm ? n.mat.emissive.copy(n.baseEm) : n.mat.emissive.set(0x000000));
     const g = ghost.has(id);
@@ -207,10 +207,42 @@ function showStep(i, instant) {
   }
   spin = !!step.spin;
   controls.autoRotate = spin; controls.autoRotateSpeed = 1.2;
+  applyHidden();
   frame(step, instant);
   playIn(step);
   renderPanel(step);
 }
+
+/* ---------------- hide parts (and the wires that reach them) ---------------- */
+const HIDE_GROUPS = [
+  { key: "top", label: "Top", ids: ["case_top", "case_ring", "grille", "ins_top_m3", "ins_enc_m2", "spk_washers", "scr_spk_m3x8", "scr_enc_m2x4"], ends: [] },
+  { key: "speaker", label: "Speaker", ids: ["speaker"], ends: ["spk"] },
+  { key: "encoder", label: "Encoder", ids: ["encoder", "knob"], ends: ["enc"] },
+  { key: "buttons", label: "Buttons", ids: ["mx_sleep", "mx_power", "cap_sleep", "cap_power"], ends: ["sw"] },
+  { key: "led", label: "LED", ids: ["led"], ends: ["led"] },
+  { key: "esp32", label: "ESP32", ids: ["esp32", "scr_esp_m2x4", "scr_esp_m2x10"], ends: ["esp"] },
+  { key: "amp", label: "Amp", ids: ["amp", "scr_amp_m2x6", "amp_washers"], ends: ["amp", "term"] },
+];
+const hidden = new Set();
+function isHidden(n) {
+  for (const g of HIDE_GROUPS) {
+    if (!hidden.has(g.key)) continue;
+    if (g.ids.includes(n.id)) return true;
+    if ((n.kind === "wire" || n.kind === "plug") && WIRES[n.wire] && (g.ends.includes(WIRES[n.wire].a[0]) || g.ends.includes(WIRES[n.wire].b[0]))) return true;
+  }
+  return false;
+}
+function applyHidden() {
+  for (const n of Object.values(nodes)) n.obj.visible = !!n.stepVis && !isHidden(n);
+  const bar = $("#hidebar"), on = HIDE_GROUPS.filter((g) => g.ids.some((i) => nodes[i] && nodes[i].stepVis));
+  bar.hidden = on.length < 2;
+  bar.innerHTML = `<span class="hb-label">Show</span>` + on.map((g) => `<button class="hb ${hidden.has(g.key) ? "off" : ""}" data-hide="${g.key}">${g.label}</button>`).join("");
+}
+$("#hidebar").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-hide]"); if (!b) return;
+  const k = b.dataset.hide; hidden.has(k) ? hidden.delete(k) : hidden.add(k);
+  closePicker(); applyHidden();
+});
 
 /* ---------------- panel ---------------- */
 const ICONS = {
@@ -267,8 +299,8 @@ function wireCards(ids) {
 function espBoard(ids) {
   if (!meta) return "";
   const r = radio(), P = meta.pins.esp32;
-  const used = {};
-  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.a[0] === "esp") used[w.a[1]] = colourHex(r.wires[id]); }
+  const used = {}, wid_ = {};
+  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.a[0] === "esp") { used[w.a[1]] = colourHex(r.wires[id]); wid_[w.a[1]] = id; } }
   if (!Object.keys(used).length) return "";
   const [[x0, y0], [x1, y1]] = meta.pins.esp_outline;
   const Y = (y) => (y1 - y) + 4;   // back at top
@@ -281,10 +313,12 @@ function espBoard(ids) {
     const [x, y] = p.xy, c = used[key], left = x < 0;
     const lx = left ? x - 3.4 : x + 3.4;
     if (c) {
-      s += `<circle cx="${x}" cy="${Y(y)}" r="1.7" fill="${c}" stroke="#fff" stroke-width=".7"/>`;
-      s += `<rect x="${left ? lx - 15 : lx - 0.6}" y="${Y(y) - 1.9}" width="15.6" height="3.8" rx="1.9" fill="${c}" stroke="rgba(0,0,0,.3)" stroke-width=".3"/>`;
+      s += `<g class="pin-pick" data-pick="${wid_[key]}">`;
+      s += `<rect x="${left ? lx - 15 : x - 2}" y="${Y(y) - 1.3}" width="${15.6 + 3.4}" height="2.6" fill="transparent" transform="translate(${left ? 0 : 0} 0)"/>`;
+      s += `<circle cx="${x}" cy="${Y(y)}" r="1.45" fill="${c}" stroke="#fff" stroke-width=".6"/>`;
+      s += `<rect x="${left ? lx - 15 : lx - 0.6}" y="${Y(y) - 1.22}" width="15.6" height="2.44" rx="1.22" fill="${c}" stroke="rgba(0,0,0,.3)" stroke-width=".3"/>`;
       const light = ["#f5f5f5", "#f4d22a", "#9a9da3", "#33c3d8", "#f07ab8"].includes(c) || /^#[ef]/i.test(c);
-      s += `<text x="${left ? lx - 7.2 : lx + 7.2}" y="${Y(y) + 1.1}" font-size="2.8" font-weight="900" text-anchor="middle" fill="${light ? "#18223a" : "#fff"}">${p.name}</text>`;
+      s += `<text x="${left ? lx - 7.2 : lx + 7.2}" y="${Y(y) + 0.8}" font-size="2.2" font-weight="900" text-anchor="middle" fill="${light ? "#18223a" : "#fff"}">${p.name} 🎨</text></g>`;
     } else {
       s += `<circle cx="${x}" cy="${Y(y)}" r="0.9" fill="#c9a227"/>`;
       s += `<text x="${left ? lx : lx}" y="${Y(y) + 0.9}" font-size="2.3" fill="#8b93a3" text-anchor="${left ? "end" : "start"}">${p.name}</text>`;
@@ -295,8 +329,8 @@ function espBoard(ids) {
 
 function ampBoard(ids) {
   if (!meta) return "";
-  const r = radio(), used = {};
-  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "amp") used[w.b[1]] = colourHex(r.wires[id]); }
+  const r = radio(), used = {}, wid_ = {};
+  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "amp") { used[w.b[1]] = colourHex(r.wires[id]); wid_[w.b[1]] = id; } }
   if (!Object.keys(used).length) return "";
   const P = meta.pins.amp, [[x0, y0], [x1, y1]] = meta.pins.amp_outline;
   const Y = (y) => (y1 - y) + 8;
@@ -306,22 +340,24 @@ function ampBoard(ids) {
   s += `<text x="${(x0 + x1) / 2}" y="${Y(y0) + 4}" font-size="2.4" text-anchor="middle" fill="#5b6782" font-weight="800">terminal · front</text>`;
   for (const [n, p] of Object.entries(P)) {
     const [x, y] = p.xy, c = used[n];
+    if (c) s += `<g class="pin-pick" data-pick="${wid_[n]}"><rect x="${x - 2}" y="${Y(y) - 8}" width="4" height="10" fill="transparent"/>`;
     s += `<circle cx="${x}" cy="${Y(y)}" r="${c ? 1.25 : 0.7}" fill="${c || "#c9a227"}" stroke="${c ? "#fff" : "none"}" stroke-width=".5"/>`;
-    s += `<text x="${x}" y="${Y(y) - 2.6}" font-size="${c ? 2.2 : 1.8}" text-anchor="middle" font-weight="${c ? 900 : 700}" fill="${c ? "#18223a" : "#8b93a3"}" transform="rotate(-45 ${x} ${Y(y) - 2.6})">${n}</text>`;
+    s += `<text x="${x}" y="${Y(y) - 2.6}" font-size="${c ? 2.2 : 1.8}" text-anchor="middle" font-weight="${c ? 900 : 700}" fill="${c ? "#18223a" : "#8b93a3"}" transform="rotate(-45 ${x} ${Y(y) - 2.6})">${n}</text>${c ? "</g>" : ""}`;
   }
   return `<div class="board-title">Amp from above (Vin on the left)</div>` + s + `</svg>`;
 }
 
 function encBoard(ids) {
-  const r = radio(), used = {};
-  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "enc") used[w.b[1]] = colourHex(r.wires[id]); }
+  const r = radio(), used = {}, wid_ = {};
+  for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "enc") { used[w.b[1]] = colourHex(r.wires[id]); wid_[w.b[1]] = id; } }
   if (!Object.keys(used).length) return "";
   const order = ["GND", "+", "SW", "DT", "CLK"];
   let s = `<svg class="board" viewBox="0 0 80 34" font-family="Nunito, sans-serif"><rect x="6" y="4" width="68" height="16" rx="2" fill="#c94a46"/>`;
   order.forEach((n, i) => {
     const x = 16 + i * 12, c = used[n] || "#c9a227";
-    s += `<rect x="${x - 3}" y="16" width="6" height="12" rx="1" fill="${c}" stroke="#18223a" stroke-width=".5"/>`;
-    s += `<text x="${x}" y="13" font-size="4" text-anchor="middle" fill="#fff" font-weight="900">${n}</text>`;
+    const pk = wid_[n] ? ` class="pin-pick" data-pick="${wid_[n]}"` : "";
+    s += `<g${pk}><rect x="${x - 5}" y="5" width="10" height="26" fill="transparent"/><rect x="${x - 3}" y="16" width="6" height="12" rx="1" fill="${c}" stroke="#18223a" stroke-width=".5"/>`;
+    s += `<text x="${x}" y="13" font-size="4" text-anchor="middle" fill="#fff" font-weight="900">${n}</text></g>`;
   });
   return `<div class="board-title">Encoder pins (names as printed on the board)</div>` + s + `</svg>`;
 }
@@ -335,7 +371,7 @@ function renderPanel(step, keepScroll) {
   $("#need").innerHTML = (step.need || []).map(([k, n, l]) => `<div class="part">${icon(k)}<span class="n">${n}×</span><span class="l">${l}</span></div>`).join("");
   let html = step.body || "";
   const ids = (step.wires || []).map((x) => (x.startsWith("wire_") ? x : "wire_" + x));
-  html = html.replace("{{wires}}", ids.length ? `<div class="hint">🎨 Tap a colour stripe, or a wire in the picture, to change its colour.</div>` + wireCards(ids) : "").replace("{{boards}}", espBoard(ids) + ampBoard(ids) + encBoard(ids));
+  html = html.replace("{{wires}}", ids.length ? `<div class="hint">🎨 Tap a colour stripe, a coloured pin, or a wire in the picture to change its colour.</div>` + wireCards(ids) : "").replace("{{boards}}", espBoard(ids) + ampBoard(ids) + encBoard(ids));
   if (step.checks) {
     html += `<ul class="checks">${step.checks.map((c, i) => `<li><input type="checkbox" id="ck${i}"><label for="ck${i}">${c}</label></li>`).join("")}</ul>`;
   }
@@ -481,8 +517,9 @@ addEventListener("pointerdown", (e) => { if (!picker.hidden && !picker.contains(
 
 $("#body").addEventListener("click", (e) => {
   const card = e.target.closest("[data-pick]"); if (!card) return;
-  const rc = card.querySelector(".stripe").getBoundingClientRect();
-  openPicker(card.dataset.pick, rc.left + rc.width / 2 + 150, rc.top + rc.height / 2);
+  const st = card.querySelector(".stripe");
+  if (st) { const rc = st.getBoundingClientRect(); openPicker(card.dataset.pick, rc.left + rc.width / 2 + 150, rc.top + rc.height / 2); }
+  else openPicker(card.dataset.pick, e.clientX, e.clientY);
 });
 
 // tap in 3D: nearest visible wire (or its plugs) in screen space, so thin wires are easy to hit
