@@ -86,7 +86,7 @@
   },
   {
    "id": "esp32",
-   "color": "#24272d",
+   "color": "#1f4fa0",
    "kind": "part",
    "sub": {
     "pcb": {

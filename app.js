@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211c";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211d";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -153,8 +153,8 @@ function makeMaterial(n) {
 }
 
 async function loadModel() {
-  meta = await (await fetch("model/radio.json?v=20261211c")).json();
-  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211c");
+  meta = await (await fetch("model/radio.json?v=20261211d")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211d");
   root.add(gltf.scene);
   for (const n of meta.nodes) {
     const obj = gltf.scene.getObjectByName(n.id);
@@ -416,7 +416,7 @@ function espBoard(ids) {
   const [[x0, y0], [x1, y1]] = meta.pins.esp_outline;
   const Y = (y) => (y1 - y) + 4;   // back at top
   let s = `<svg class="board" viewBox="-35 -2 70 ${y1 - y0 + 14}" font-family="Nunito, sans-serif">`;
-  s += `<rect x="${x0}" y="${Y(y1)}" width="${x1 - x0}" height="${y1 - y0}" rx="2" fill="#2a2d33"/>`;
+  s += `<rect x="${x0}" y="${Y(y1)}" width="${x1 - x0}" height="${y1 - y0}" rx="2" fill="#1f4fa0"/>`;   // Claude ai - added 11-Dec-2026: the ESP32 is blue
   s += `<rect x="-4.6" y="${Y(y1) - 1.6}" width="9.2" height="4" rx="1.4" fill="#b9c0c9"/>`;
   s += `<text x="0" y="${Y(y1) + 7.5}" font-size="3" fill="#cfd6e0" text-anchor="middle" font-weight="800">USB-C · back</text>`;
   s += `<text x="0" y="${Y(y0) - 3}" font-size="3" fill="#cfd6e0" text-anchor="middle" font-weight="800">front</text>`;
