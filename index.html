@@ -10,7 +10,7 @@
 <link rel="icon" href="img/icon.svg">
 <link rel="apple-touch-icon" href="img/icon-180.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap">
-<link rel="stylesheet" href="style.css?v=20261210b">
+<link rel="stylesheet" href="style.css?v=20261210c">
 <script>
 /* Claude ai - added 10-Dec-2026: show load problems on screen (iPad has no console) */
 (function(){
@@ -20,8 +20,7 @@
     if(!window.__appStarted){say("Problem starting: "+m+" — "+navigator.userAgent);return;}
     var d=document.getElementById("errbox");
     if(!d){d=document.createElement("div");d.id="errbox";d.style.cssText="position:fixed;left:8px;right:8px;top:8px;z-index:99;background:#b3261e;color:#fff;font:600 14px/1.35 system-ui;padding:10px 12px;border-radius:10px;white-space:pre-wrap";d.onclick=function(){d.remove();};document.body.appendChild(d);}
-    d.textContent="Error (tap to close): "+m+"
-"+navigator.userAgent;
+    d.textContent="Error (tap to close): "+m+" | "+navigator.userAgent;
   }
   window.addEventListener("error",function(e){shout((e.message||"script failed")+(e.lineno?" @"+(e.filename||"").split("/").pop()+":"+e.lineno:""));});
   window.addEventListener("unhandledrejection",function(e){shout("promise: "+(e.reason&&(e.reason.message||e.reason)));});
@@ -93,6 +92,6 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
-<script type="module" src="app.js?v=20261210b"></script>
+<script type="module" src="app.js?v=20261210c"></script>
 </body>
 </html>
