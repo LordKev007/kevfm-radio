@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211b";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211c";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -153,24 +153,38 @@ function makeMaterial(n) {
 }
 
 async function loadModel() {
-  meta = await (await fetch("model/radio.json")).json();
-  const gltf = await new GLTFLoader().loadAsync("model/radio.glb");
+  meta = await (await fetch("model/radio.json?v=20261211c")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211c");
   root.add(gltf.scene);
   for (const n of meta.nodes) {
     const obj = gltf.scene.getObjectByName(n.id);
     if (!obj) { console.warn("missing node", n.id); continue; }
     const mat = makeMaterial(n);
     mat.envMapIntensity = n.kind === "screw" || n.kind === "insert" ? 1.0 : 0.55;
+    mat.userData.baseOpacity = mat.opacity;
+    const mats = [mat], subMats = {};
+    // Claude ai - added 11-Dec-2026: detailed parts are a group of pieces ("esp32__can"), each with its own finish from radio.json "sub"
+    const pieceMat = (suf) => {
+      if (subMats[suf]) return subMats[suf];
+      const f = n.sub[suf] || {};
+      const m = new THREE.MeshStandardMaterial({ color: f.c === "node" || !f.c ? n.color : f.c, metalness: f.m ?? 0.05, roughness: f.r ?? 0.5,
+        transparent: f.o != null, opacity: f.o ?? 1, depthWrite: f.o == null });
+      m.envMapIntensity = (f.m ?? 0) > 0.5 ? 1.0 : 0.55;
+      m.userData.baseOpacity = m.opacity; m.userData.baseTransparent = f.o != null;
+      mats.push(m); return (subMats[suf] = m);
+    };
     obj.traverse((o) => {
       if (o.isMesh) {
         if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
         // Claude ai - added 11-Dec-2026: smooth curved surfaces but keep sharp edges crisp (outlines keep the old fully-smoothed shape)
         if (n.kind !== "wire") { o.userData.hullGeo = o.geometry; o.geometry = toCreasedNormals(o.geometry, THREE.MathUtils.degToRad(40)); }
-        o.material = mat;
+        const suf = n.sub && o.name.includes("__") ? o.name.split("__").pop() : null;
+        o.material = suf ? pieceMat(suf) : mat;
+        if (suf && !(n.sub[suf] || {}).ol) o.userData.noOutline = true;   // outline only the big pieces, not every pin
         o.renderOrder = n.kind === "clear" ? 2 : 0;
       }
     });
-    nodes[n.id] = { id: n.id, obj, mat, home: obj.position.clone(), kind: n.kind, colorKey: n.color, wire: n.wire, baseOpacity: mat.opacity };
+    nodes[n.id] = { id: n.id, obj, mat, mats: n.sub ? mats.slice(1) : mats, home: obj.position.clone(), kind: n.kind, colorKey: n.color, wire: n.wire, baseOpacity: mat.opacity };
   }
   addRims();
   applyColours();
@@ -217,7 +231,7 @@ function addRims() {
 function clearOutlines() { for (const o of outlines) o.parent && o.parent.remove(o); outlines = []; }
 function addOutline(n) {
   const meshes = [];
-  n.obj.traverse((o) => { if (o.isMesh && !o.userData.rim && o.material !== outlineMat && o.material !== outlineXray) meshes.push(o); });
+  n.obj.traverse((o) => { if (o.isMesh && !o.userData.rim && !o.userData.noOutline && o.material !== outlineMat && o.material !== outlineXray) meshes.push(o); });
   const small = n.kind === "insert" || n.kind === "screw" || XRAY.has(n.id);
   for (const o of meshes) {
     const hull = o.userData.hullGeo || o.geometry;
@@ -294,10 +308,13 @@ function showStep(i, instant) {
     n.obj.position.copy(n.home);
     n.mat.emissive && (n.baseEm ? n.mat.emissive.copy(n.baseEm) : n.mat.emissive.set(0x000000));
     const g = ghost.has(id);
-    n.mat.transparent = g || n.kind === "clear";
-    n.mat.opacity = g ? 0.16 : n.baseOpacity;
-    n.mat.depthWrite = !(g || n.kind === "clear");
-    n.mat.needsUpdate = true;
+    for (const m of n.mats) {   // Claude ai - added 11-Dec-2026: every piece of a detailed part ghosts together
+      const see = m.userData.baseTransparent || n.kind === "clear";
+      m.transparent = g || see;
+      m.opacity = g ? 0.16 : m.userData.baseOpacity;
+      m.depthWrite = !(g || see);
+      m.needsUpdate = true;
+    }
   }
   spin = !!step.spin;
   controls.autoRotate = spin; controls.autoRotateSpeed = 1.2;

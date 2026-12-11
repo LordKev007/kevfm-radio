@@ -108,7 +108,7 @@ export const STEPS = [
   },
   {
     sec: "Bench", title: "Flash the ESP32",
-    show: ["esp32"], new: [], view: { dir: [0.6, 1.2, 0.8] },
+    show: ["esp32"], new: [], view: { dir: [-0.7, -1.1, 0.9] },   // Claude ai - added 11-Dec-2026: look at the chip side (it faces down in the case)
     need: [["board", 1, "ESP32"], ["usb", 1, "USB-C data cable"]],
     body: `<p>Put the KevFM firmware on the board <b>before</b> it goes in the case.</p>
       <p>Follow the flashing steps in the <a href="https://github.com/LordKev007/kevfm-radio" target="_blank" rel="noopener">kevfm-radio README</a>.</p>
