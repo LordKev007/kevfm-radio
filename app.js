@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261209f";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261210a";
 
+window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
 const STORE = "kevfm-build-v1";
 const NEW_GLOW = new THREE.Color("#ff7a1a");
