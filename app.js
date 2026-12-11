@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211d";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211e";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -153,8 +153,8 @@ function makeMaterial(n) {
 }
 
 async function loadModel() {
-  meta = await (await fetch("model/radio.json?v=20261211d")).json();
-  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211d");
+  meta = await (await fetch("model/radio.json?v=20261211e")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211e");
   root.add(gltf.scene);
   for (const n of meta.nodes) {
     const obj = gltf.scene.getObjectByName(n.id);
@@ -444,8 +444,8 @@ function ampBoard(ids) {
   for (const wid of ids) { const id = wid.replace("wire_", ""), w = WIRES[id]; if (w.b[0] === "amp") { used[w.b[1]] = colourHex(r.wires[id]); wid_[w.b[1]] = id; } }
   if (!Object.keys(used).length) return "";
   const P = meta.pins.amp, [[x0, y0], [x1, y1]] = meta.pins.amp_outline;
-  const Y = (y) => (y1 - y) + 8;
-  let s = `<svg class="board amp" viewBox="${x0 - 3} 0 ${x1 - x0 + 6} ${y1 - y0 + 14}" font-family="Nunito, sans-serif">`;
+  const Y = (y) => (y1 - y) + 9;
+  let s = `<svg class="board amp" viewBox="${x0 - 3} 0 ${x1 - x0 + 6} ${y1 - y0 + 15}" font-family="Nunito, sans-serif">`;
   s += `<rect x="${x0}" y="${Y(y1)}" width="${x1 - x0}" height="${y1 - y0}" rx="1.5" fill="#2f8f4e"/>`;
   s += `<rect x="${(x0 + x1) / 2 - 4}" y="${Y(y0) - 5}" width="8" height="5" rx=".8" fill="#2f6be0"/>`;
   s += `<text x="${(x0 + x1) / 2}" y="${Y(y0) + 4}" font-size="2.4" text-anchor="middle" fill="#5b6782" font-weight="800">terminal · front</text>`;
@@ -453,7 +453,9 @@ function ampBoard(ids) {
     const [x, y] = p.xy, c = used[n];
     if (c) s += `<g class="pin-pick" data-pick="${wid_[n]}"><rect x="${x - 2}" y="${Y(y) - 8}" width="4" height="10" fill="transparent"/>`;
     s += `<circle cx="${x}" cy="${Y(y)}" r="${c ? 1.25 : 0.7}" fill="${c || "#c9a227"}" stroke="${c ? "#fff" : "none"}" stroke-width=".5"/>`;
-    s += `<text x="${x}" y="${Y(y) - 2.6}" font-size="${c ? 2.2 : 1.8}" text-anchor="middle" font-weight="${c ? 900 : 700}" fill="${c ? "#18223a" : "#8b93a3"}" transform="rotate(-45 ${x} ${Y(y) - 2.6})">${n}</text>${c ? "</g>" : ""}`;
+    // Claude ai - added 11-Dec-2026: smaller, steeper labels that start at their own pin, so neighbours (2.54 mm apart) don't overlap
+    const ly = Y(y) - 1.9, lx = x - 0.35;
+    s += `<text x="${lx}" y="${ly}" font-size="${c ? 1.75 : 1.5}" text-anchor="start" dominant-baseline="middle" font-weight="${c ? 900 : 700}" fill="${c ? "#18223a" : "#8b93a3"}" transform="rotate(-68 ${lx} ${ly})">${n}</text>${c ? "</g>" : ""}`;
   }
   return `<div class="board-title">Amp from above (Vin on the left)</div>` + s + `</svg>`;
 }
