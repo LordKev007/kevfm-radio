@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261210c";
+import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211a";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -132,7 +134,9 @@ const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.rotateSpeed = 0.8;
-scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa7c0, 1.6));
+// soft studio reflections (Claude ai - added 11-Dec-2026)
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa7c0, 1.0));
 const key = new THREE.DirectionalLight(0xffffff, 1.9); key.position.set(150, 260, 200); scene.add(key);
 const fill = new THREE.DirectionalLight(0xdfe8ff, 0.7); fill.position.set(-220, 80, -120); scene.add(fill);
 const root = new THREE.Group(); scene.add(root);           // flips for upside-down steps
@@ -156,9 +160,12 @@ async function loadModel() {
     const obj = gltf.scene.getObjectByName(n.id);
     if (!obj) { console.warn("missing node", n.id); continue; }
     const mat = makeMaterial(n);
+    mat.envMapIntensity = n.kind === "screw" || n.kind === "insert" ? 1.0 : 0.55;
     obj.traverse((o) => {
       if (o.isMesh) {
         if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+        // Claude ai - added 11-Dec-2026: smooth curved surfaces but keep sharp edges crisp (outlines keep the old fully-smoothed shape)
+        if (n.kind !== "wire") { o.userData.hullGeo = o.geometry; o.geometry = toCreasedNormals(o.geometry, THREE.MathUtils.degToRad(40)); }
         o.material = mat;
         o.renderOrder = n.kind === "clear" ? 2 : 0;
       }
@@ -213,9 +220,10 @@ function addOutline(n) {
   n.obj.traverse((o) => { if (o.isMesh && !o.userData.rim && o.material !== outlineMat && o.material !== outlineXray) meshes.push(o); });
   const small = n.kind === "insert" || n.kind === "screw" || XRAY.has(n.id);
   for (const o of meshes) {
-    const m = new THREE.Mesh(o.geometry, outlineMat);
+    const hull = o.userData.hullGeo || o.geometry;
+    const m = new THREE.Mesh(hull, outlineMat);
     m.renderOrder = 3; o.add(m); outlines.push(m);
-    if (small) { const x = new THREE.Mesh(o.geometry, outlineXray); x.renderOrder = 4; o.add(x); outlines.push(x); }
+    if (small) { const x = new THREE.Mesh(hull, outlineXray); x.renderOrder = 4; o.add(x); outlines.push(x); }
   }
 }
 
