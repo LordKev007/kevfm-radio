@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211a";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211b";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -474,8 +474,8 @@ function renderPanel(step, keepScroll) {
   if (!keepScroll) $("#panel").scrollTop = 0;
   $("#btn-prev").disabled = idx === 0;
   $("#btn-next").textContent = idx === STEPS.length - 1 ? "✓" : "›";
-  const done = new Set(r.done);
-  $("#fill").style.width = `${(done.size / (STEPS.length - 1)) * 100}%`;
+  // Claude ai - added 11-Dec-2026: the bar follows the page you're on (it used to count ticked steps, so it never moved going back and forth)
+  $("#fill").style.width = `${(idx / (STEPS.length - 1)) * 100}%`;
   $("#count").textContent = idx === 0 ? `${STEPS.length - 1} steps` : `Step ${idx} of ${STEPS.length - 1}`;
 }
 
