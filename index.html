@@ -10,12 +10,21 @@
 <link rel="icon" href="img/icon.svg">
 <link rel="apple-touch-icon" href="img/icon-180.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap">
-<link rel="stylesheet" href="style.css?v=20261210a">
+<link rel="stylesheet" href="style.css?v=20261210b">
 <script>
 /* Claude ai - added 10-Dec-2026: show load problems on screen (iPad has no console) */
 (function(){
   function say(t){var l=document.getElementById("loading");if(l){l.hidden=false;l.textContent=t;}}
-  window.addEventListener("error",function(e){if(!window.__appStarted)say("Problem starting: "+(e.message||"script failed")+" — "+navigator.userAgent);});
+  function shout(m){
+    if(/ResizeObserver/.test(m))return;
+    if(!window.__appStarted){say("Problem starting: "+m+" — "+navigator.userAgent);return;}
+    var d=document.getElementById("errbox");
+    if(!d){d=document.createElement("div");d.id="errbox";d.style.cssText="position:fixed;left:8px;right:8px;top:8px;z-index:99;background:#b3261e;color:#fff;font:600 14px/1.35 system-ui;padding:10px 12px;border-radius:10px;white-space:pre-wrap";d.onclick=function(){d.remove();};document.body.appendChild(d);}
+    d.textContent="Error (tap to close): "+m+"
+"+navigator.userAgent;
+  }
+  window.addEventListener("error",function(e){shout((e.message||"script failed")+(e.lineno?" @"+(e.filename||"").split("/").pop()+":"+e.lineno:""));});
+  window.addEventListener("unhandledrejection",function(e){shout("promise: "+(e.reason&&(e.reason.message||e.reason)));});
   setTimeout(function(){if(!window.__appStarted)say("The app didn't start. Your browser may be too old: "+navigator.userAgent);},20000);
 })();
 </script>
@@ -84,6 +93,6 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
-<script type="module" src="app.js?v=20261210a"></script>
+<script type="module" src="app.js?v=20261210b"></script>
 </body>
 </html>

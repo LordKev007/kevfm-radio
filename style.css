@@ -15,7 +15,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); overscroll-behavior: none; }
-body { display: flex; flex-direction: column; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+body { display: flex; flex-direction: column; height: 100vh; height: -webkit-fill-available; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
 
@@ -38,7 +38,7 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-c
 .step-badge { position: absolute; left: 16px; top: 14px; background: var(--brand); color: #fff; font-weight: 900; font-size: 34px; min-width: 64px; height: 64px; border-radius: 16px; display: grid; place-items: center; padding: 0 12px; box-shadow: 0 4px 0 rgba(0,0,0,.18); }
 .view-tools { position: absolute; right: 14px; bottom: 14px; display: flex; gap: 10px; }
 .round { width: 52px; height: 52px; border-radius: 50%; border: 0; background: #fff; font-size: 24px; box-shadow: 0 3px 10px rgba(24,34,58,.18); }
-.loading { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 800; color: var(--soft); font-size: 18px; }
+.loading { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; place-items: center; font-weight: 800; color: var(--soft); font-size: 18px; }
 
 .panel { background: var(--card); border-radius: var(--r); padding: 20px 22px 24px; overflow-y: auto; min-height: 0; box-shadow: 0 1px 0 var(--line), 0 8px 24px rgba(24,34,58,.08); -webkit-overflow-scrolling: touch; }
 .sec { text-transform: uppercase; letter-spacing: 1.4px; font-size: 13px; font-weight: 900; color: var(--go); }
@@ -101,7 +101,7 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-c
 .count { text-align: center; font-weight: 900; color: var(--soft); margin-top: 6px; font-size: 15px; }
 
 /* sheets */
-.sheet { position: fixed; inset: 0; background: rgba(16,24,42,.45); display: flex; justify-content: center; align-items: flex-start; padding: calc(20px + env(safe-area-inset-top)) 14px 20px; z-index: 10; overflow-y: auto; }
+.sheet { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(16,24,42,.45); display: flex; justify-content: center; align-items: flex-start; padding: calc(20px + env(safe-area-inset-top)) 14px 20px; z-index: 10; overflow-y: auto; }
 .sheet-card { background: #fff; border-radius: 22px; width: min(560px, 100%); padding: 16px 20px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
 .sheet-card.wide { width: min(820px, 100%); }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; }
@@ -128,9 +128,9 @@ button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-c
 .cur { width: 64px; height: 40px; border-radius: 10px; border: 2px solid rgba(0,0,0,.25); }
 .palette { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0 4px; }
 .pc { width: 46px; height: 46px; border-radius: 12px; border: 2px solid rgba(0,0,0,.22); position: relative; }
-.pc.sel::after { content: "✓"; position: absolute; inset: 0; display: grid; place-items: center; font-weight: 900; font-size: 22px; color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000; }
+.pc.sel::after { content: "✓"; position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; place-items: center; font-weight: 900; font-size: 22px; color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000; }
 .pc.custom { background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
-.pc input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; }
+.pc input { opacity: 0; position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; }
 .namebox { font: inherit; font-size: 18px; font-weight: 800; border: 2px solid var(--line); border-radius: 12px; padding: 8px 12px; width: min(320px, 100%); }
 .confirm { background: #fff3f0; border-radius: 12px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; font-weight: 800; }
 
