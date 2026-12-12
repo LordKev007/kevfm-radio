@@ -121,7 +121,7 @@ export const STEPS = [
     body: `<ol><li>Short ends of the 7-pin header through the board from the chip side, so the <b>long pins point up</b>.</li>
       <li>Solder one end pin, check it's straight, then the rest. <b>GAIN</b> stays empty.</li>
       <li>Solder the blue 2-pin screw terminal into its two holes, openings facing out over the edge.</li></ol>
-      <img class="pic" src="img/s04_amp.jpg" alt="Amp with header and terminal">`,
+      <img class="pic" src="img/s04_amp_v2.jpg" alt="Amp with header and terminal">`,
     video: YT("Z0joOKaQ43A", "Adafruit: How to solder headers", "5:31"),
   },
   {

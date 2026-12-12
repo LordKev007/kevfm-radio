@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211e";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211f";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -153,8 +153,8 @@ function makeMaterial(n) {
 }
 
 async function loadModel() {
-  meta = await (await fetch("model/radio.json?v=20261211e")).json();
-  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211e");
+  meta = await (await fetch("model/radio.json?v=20261211f")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211f");
   root.add(gltf.scene);
   for (const n of meta.nodes) {
     const obj = gltf.scene.getObjectByName(n.id);
