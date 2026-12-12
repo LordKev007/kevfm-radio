@@ -142,7 +142,7 @@ export const STEPS = [
     body: `<ol><li>Snip the two small plastic pegs off the bottom of each switch, flush. Keep the metal pins and centre post.</li>
       <li>Strip ~3 mm, tin, and solder one wire to each metal pin. <b>Either pin is fine.</b></li></ol>
       {{wires}}
-      <img class="pic" src="img/switch_prep.svg" alt="Switch prep">`,
+      <img class="pic" src="img/switch_prep_v2.svg" alt="Switch prep">`,
     video: YT("DM6rqVRMxXs", "Soldering a wire to a terminal", "3:17"),
   },
   {

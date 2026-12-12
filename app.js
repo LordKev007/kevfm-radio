@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211f";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211g";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -28,7 +28,9 @@ function load() {
 }
 let db = load();
 // a radio's "updated" time moves only when its name, colours or ticks change (not just by looking at steps)
-const sigOf = (r) => JSON.stringify([r.name, r.body, r.accent, r.wires, [...r.done].sort((a, b) => a - b)]);
+const sigOf = (r) => JSON.stringify([r.name, r.body, r.accent, r.wires, [...r.done].sort((a, b) => a - b)].concat(r.base ? [r.base] : []));
+// Claude ai - added 11-Dec-2026: the case top and bottom can be different colours; "body" is the top, "base" the bottom (unset = same as the top)
+const baseOf = (r) => r.base || r.body;
 db.deleted = db.deleted || {};
 for (const r of db.radios) if (r._sig === undefined) r._sig = sigOf(r);
 const save = () => {
@@ -41,7 +43,7 @@ const radio = () => db.radios[db.current];
 
 // share link: #radio=<base64 json>
 function shareCode(r) {
-  const j = JSON.stringify({ n: r.name, b: r.body, a: r.accent, w: r.wires });
+  const j = JSON.stringify({ n: r.name, b: r.body, bb: r.base, a: r.accent, w: r.wires });
   return btoa(unescape(encodeURIComponent(j))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function importFromHash() {
@@ -50,7 +52,7 @@ function importFromHash() {
   try {
     const j = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")))));
     const r = newRadio(j.n || "Shared radio");
-    Object.assign(r, { body: j.b || r.body, accent: j.a || r.accent });
+    Object.assign(r, { body: j.b || r.body, accent: j.a || r.accent }); if (j.bb) r.base = j.bb;
     Object.assign(r.wires, j.w || {});
     const same = db.radios.findIndex((x) => x.name === r.name && JSON.stringify(x.wires) === JSON.stringify(r.wires));
     if (same >= 0) db.current = same;
@@ -153,8 +155,8 @@ function makeMaterial(n) {
 }
 
 async function loadModel() {
-  meta = await (await fetch("model/radio.json?v=20261211f")).json();
-  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211f");
+  meta = await (await fetch("model/radio.json?v=20261211g")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211g");
   root.add(gltf.scene);
   for (const n of meta.nodes) {
     const obj = gltf.scene.getObjectByName(n.id);
@@ -193,7 +195,7 @@ async function loadModel() {
 function applyColours() {
   const r = radio();
   for (const n of Object.values(nodes)) {
-    if (n.colorKey === "body") n.mat.color.set(colourHex(r.body));
+    if (n.colorKey === "body") n.mat.color.set(colourHex(n.id === "case_base" ? baseOf(r) : r.body));
     else if (n.colorKey === "accent") n.mat.color.set(colourHex(r.accent));
     else if (n.kind === "wire") { const c = new THREE.Color(colourHex(r.wires[n.wire])); n.mat.color.copy(c).multiplyScalar(0.62); if (n.rim) { const hsl = {}; c.getHSL(hsl); n.rim.color.set(hsl.l < 0.3 ? 0xe8ecf2 : hsl.l > 0.75 ? 0x3a4252 : 0x10141c); } n.baseEm = c.multiplyScalar(0.42); n.mat.emissive.copy(n.baseEm); }
   }
@@ -547,7 +549,8 @@ function renderColours() {
       ${open ? `<div class="palette">${list.map((c) => chip(c, cur === c[0], attr)).join("")}${custom(cur, attr + "-custom")}</div>` : ""}</div>`;
   };
   h += `<div class="cgroup">Case</div>`;
-  h += row("body", "Body (top and bottom)", "", r.body, FILAMENTS, "data-body");
+  h += row("body", "Top", "the part with the grille and knob", r.body, FILAMENTS, "data-body");
+  h += row("base", "Bottom", "the base with the clear ring", baseOf(r), FILAMENTS, "data-base");
   h += row("accent", "Grille, knob, caps, washers", "", r.accent, FILAMENTS, "data-accent");
   for (const g of WIRE_GROUPS) {
     h += `<div class="cgroup">${g} wires</div>`;
@@ -598,6 +601,7 @@ function radiosClick(e) {
   if (t.dataset.radio) { db.current = +t.dataset.radio; confirmDel = renaming = false; save(); applyColours(); showStep(radio().step || 0, true); }
   else if (t.dataset.open) openPal = openPal === t.dataset.open ? null : t.dataset.open;
   else if (t.dataset.body) r.body = t.dataset.body;
+  else if (t.dataset.base) r.base = t.dataset.base;
   else if (t.dataset.accent) r.accent = t.dataset.accent;
   else if (t.dataset.wire) r.wires[t.dataset.wire] = t.dataset.c;
   else if (t.dataset.act === "new") { db.radios.push(newRadio(`Radio ${db.radios.length + 1}`)); db.current = db.radios.length - 1; renaming = true; showStep(0, true); }
@@ -613,7 +617,7 @@ function radiosClick(e) {
     const url = location.origin + location.pathname + "#radio=" + shareCode(r);
     navigator.clipboard.writeText(url).then(() => toast("Link copied: open it on another device to get this radio's colours"), () => prompt("Copy this link", url));
   }
-  if (t.dataset.body || t.dataset.accent || t.dataset.wire) openPal = null;
+  if (t.dataset.body || t.dataset.base || t.dataset.accent || t.dataset.wire) openPal = null;
   save(); applyColours(); renderColours(); renderRadios(); renderPanel(STEPS[idx]);
 }
 $("#colour-ui").addEventListener("click", radiosClick);
@@ -637,6 +641,7 @@ $("#colour-ui").addEventListener("input", (e) => {
   const t = e.target; if (t.type !== "color") return;
   const r = radio();
   if (t.hasAttribute("data-body-custom")) r.body = t.value;
+  else if (t.hasAttribute("data-base-custom")) r.base = t.value;
   else if (t.hasAttribute("data-accent-custom")) r.accent = t.value;
   else if (t.hasAttribute("data-wire-custom")) r.wires[t.closest(".crow").querySelector("[data-open]").dataset.open.slice(2)] = t.value;
   save(); applyColours(); renderPanel(STEPS[idx]);
