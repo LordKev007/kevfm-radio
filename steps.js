@@ -88,9 +88,13 @@ export const STEPS = [
   {
     sec: "Body top", title: "2 inserts in the encoder posts",
     show: [...TOP, ...TOP_INS], new: ["ins_enc_m2"], flip: true, view: { dir: [0.35, 1.2, 0.55] }, focus: ["ins_enc_m2", "ins_top_m3"], from: [0, 20, 0],
-    need: [["insert2", 2, "M2 insert"]],
+    need: [["insert2", 2, "M2 insert"], ["iron", 1, "soldering iron + M2 tip (by hand)"]],
+    // Claude ai - added 12-Dec-2026: the post ends are ~80 mm below the rim, too deep for the insert press
     body: `<p>The two short posts hang under the knob recess, beside the centre hole.</p>
-      <p>Press an <b>M2</b> insert into the end of each post until flush.</p>`,
+      <div class="warn">These two are about <b>80 mm down</b> from the rim, too deep for the insert press. Take the iron out of the stand and do them <b>by hand</b>.</div>
+      <ol><li>Rest an <b>M2</b> insert on the end of a post and touch the hot M2 tip into it.</li>
+      <li>Hold the iron straight up and down and let it sink in under its own weight. Barely push.</li>
+      <li>Stop when it's flush. While it's still soft, press something flat and metal on top to level it.</li></ol>`,
   },
   {
     sec: "Bottom", title: "4 inserts from the top",
