@@ -154,26 +154,15 @@ export const STEPS = [
       <div class="tip">Good time for a bench test: plug the ESP32, amp and speaker together with any jumpers and check it plays.</div>`,
   },
   {
-    sec: "Body top", title: "Speaker",
-    show: [...TOP, ...TOP_INS, ...SPK], new: SPK, flip: true, view: { dir: [0.55, 1.0, -0.9] }, focus: SPK, from: [0, 0, -45],
-    need: [["speaker", 1, "PC83-4"], ["washer", 4, "printed 3.5 mm washer"], ["screw", 4, "M3 × 8"], ["hex", 1, "2.5 mm hex key"]],
-    wires: ["spk_pos", "spk_neg"],
-    body: `<ol><li>From inside, set the speaker on the 4 posts behind the grille hole, <b>solder tabs toward the rim</b>.</li>
-      <li>Each screw goes through a printed washer. Snug, not crushing.</li>
-      <li>Solder a lead to each tab:</li></ol>
-      {{wires}}
-      <div class="warn">Always use the washers. Without them the screws push through the front of the case.</div>`,
-  },
-  {
     sec: "Body top", title: "Grille",
-    show: [...TOP, ...TOP_INS, ...SPK, "grille"], new: ["grille"], view: { dir: [0.5, 0.35, 1.2] }, focus: ["grille", "case_top"], from: [0, 0, 60],
+    show: [...TOP, ...TOP_INS, "grille"], new: ["grille"], view: { dir: [0.5, 0.35, 1.2] }, focus: ["grille", "case_top"], from: [0, 0, 60],
     need: [["grille", 1, "grille"]],
     body: `<p>The little tab on top of the grille goes in the <b>notch at 12 o'clock</b>. It only fits that way, slots level.</p>
       <p>Push it in from the front until the border sits flat. Loose? Three dots of glue behind the border.</p>`,
   },
   {
     sec: "Body top", title: "Switches and caps",
-    show: [...TOP, ...TOP_INS, ...SPK, "grille", ...SWITCHES], new: SWITCHES, ghost: ["case_top", "grille", "speaker"], view: { dir: [0.5, 1.0, 1.0] }, focus: ["mx_sleep", "mx_power", "cap_sleep", "cap_power", "knob"],
+    show: [...TOP, ...TOP_INS, "grille", ...SWITCHES], new: SWITCHES, ghost: ["case_top", "grille"], view: { dir: [0.5, 1.0, 1.0] }, focus: ["mx_sleep", "mx_power", "cap_sleep", "cap_power", "knob"],
     from: { mx_sleep: [0, -35, 0], mx_power: [0, -35, 0], cap_sleep: [0, 30, 0], cap_power: [0, 30, 0] },
     need: [["switch", 2, "switches (wired)"], ["cap", 2, "power + moon caps"]],
     body: `<ol><li>Clip each switch <b>up</b> into its square hole from inside until it clicks.</li>
@@ -182,12 +171,24 @@ export const STEPS = [
   },
   {
     sec: "Body top", title: "Encoder and knob",
-    show: [...TOP, ...TOP_INS, ...SPK, "grille", ...SWITCHES, ...ENC], new: ENC, flip: true, ghost: ["speaker", "spk_washers", "scr_spk_m3x8"], view: { dir: [-0.3, 1.2, 0.75] }, focus: ["encoder", "mx_sleep", "mx_power"],
+    show: [...TOP, ...TOP_INS, "grille", ...SWITCHES, ...ENC], new: ENC, flip: true, view: { dir: [-0.3, 1.2, 0.75] }, focus: ["encoder", "mx_sleep", "mx_power"],
     from: { encoder: [0, 22, 0], scr_enc_m2x4: [0, 32, 0], knob: [0, -30, 0] },
     need: [["board", 1, "encoder"], ["screw2", 2, "M2 × 4"], ["knob", 1, "knob"]],
     body: `<ol><li>Shaft up through the centre hole from below, <b>bent pins toward the sleep (left) switch</b>, board holes over the two posts.</li>
       <li>Screw 2 × M2 × 4 up through the board into the posts. Snug: the posts set it level.</li>
       <li>Press the knob onto the shaft from outside.</li></ol>`,
+  },
+  {
+    // Claude ai - added 12-Dec-2026: speaker goes in last - the encoder can't get in once it's there
+    sec: "Body top", title: "Speaker",
+    show: [...TOP, ...TOP_INS, "grille", ...SWITCHES, ...ENC, ...SPK], new: SPK, flip: true, view: { dir: [0.55, 1.0, -0.9] }, focus: SPK, from: [0, 0, -45],
+    need: [["speaker", 1, "PC83-4"], ["washer", 4, "printed 3.5 mm washer"], ["screw", 4, "M3 × 8"], ["hex", 1, "2.5 mm hex key"]],
+    wires: ["spk_pos", "spk_neg"],
+    body: `<ol><li>From inside, set the speaker on the 4 posts behind the grille hole, <b>solder tabs toward the rim</b>.</li>
+      <li>Each screw goes through a printed washer. Snug, not crushing.</li>
+      <li>Solder a lead to each tab:</li></ol>
+      {{wires}}
+      <div class="warn">Always use the washers. Without them the screws push through the front of the case.</div>`,
   },
   {
     sec: "Bottom", title: "ESP32, upside down",

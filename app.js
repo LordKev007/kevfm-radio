@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261211g";
+import { STEPS, WIRES, WIRE_GROUPS, PALETTE, FILAMENTS } from "./steps.js?v=20261212a";
 
 window.__appStarted = true;   // tells the load watchdog in index.html we got this far
 const $ = (s) => document.querySelector(s);
@@ -17,7 +17,7 @@ const colourName = (c) => (c && c.startsWith("#") ? "custom" : c);
 function newRadio(name) {
   const wires = {};
   for (const [id, w] of Object.entries(WIRES)) wires[id] = w.def;
-  return { id: Math.random().toString(36).slice(2, 9), name, body: "blue", accent: "blue", wires, done: [], step: 0, updated: 0 };
+  return { id: Math.random().toString(36).slice(2, 9), name, body: "blue", accent: "blue", wires, done: [], step: 0, updated: 0, so: 2 };
 }
 function load() {
   try {
@@ -31,6 +31,15 @@ let db = load();
 const sigOf = (r) => JSON.stringify([r.name, r.body, r.accent, r.wires, [...r.done].sort((a, b) => a - b)].concat(r.base ? [r.base] : []));
 // Claude ai - added 11-Dec-2026: the case top and bottom can be different colours; "body" is the top, "base" the bottom (unset = same as the top)
 const baseOf = (r) => r.base || r.body;
+// Claude ai - added 12-Dec-2026: step order 2 moved the speaker after the encoder (old 11-14 -> new 14,11,12,13); keep old ticks on the same steps
+const REORDER2 = { 11: 14, 12: 11, 13: 12, 14: 13 };
+function fixOrder(r) {
+  if (r.so >= 2) return;
+  r.done = (r.done || []).map((i) => (i in REORDER2 ? REORDER2[i] : i));
+  if (REORDER2[r.step] !== undefined) r.step = REORDER2[r.step];
+  r.so = 2;
+}
+db.radios.forEach(fixOrder);
 db.deleted = db.deleted || {};
 for (const r of db.radios) if (r._sig === undefined) r._sig = sigOf(r);
 const save = () => {
@@ -111,6 +120,7 @@ function merge(remote, first) {
     if (!have || (r.updated || 0) > (have.updated || 0)) byId.set(r.id, r);
   }
   let radios = [...byId.values()].filter((r) => !(del[r.id] >= (r.updated || 0)));
+  radios.forEach(fixOrder);
   if (!radios.length) radios = [newRadio("Radio 1")];
   for (const r of radios) r._sig = sigOf(r);
   db.radios = radios; db.deleted = del;
@@ -155,8 +165,8 @@ function makeMaterial(n) {
 }
 
 async function loadModel() {
-  meta = await (await fetch("model/radio.json?v=20261211g")).json();
-  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261211g");
+  meta = await (await fetch("model/radio.json?v=20261212a")).json();
+  const gltf = await new GLTFLoader().loadAsync("model/radio.glb?v=20261212a");
   root.add(gltf.scene);
   for (const n of meta.nodes) {
     const obj = gltf.scene.getObjectByName(n.id);
